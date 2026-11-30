@@ -350,7 +350,14 @@ async function showEditor(cid) {
     course.cards.forEach((c) => {
       if (!c.id) c.id = rid();
       if (!Array.isArray(c.blocks)) c.blocks = [];
-      c.blocks.forEach((b) => { if (!b.id) b.id = rid(); });
+      c.blocks.forEach((b) => {
+        if (!b.id) b.id = rid();
+        if (b.type === 'button' && b.next) { // old 'Then go to the next card' checkbox
+          if (!Array.isArray(b.actions)) b.actions = [];
+          if (!b.actions.some((a) => a && a.go)) b.actions.push({ go: 'next' });
+          delete b.next;
+        }
+      });
     });
     if (!course.cards.length) course.cards.push({ id: rid(), bg: '#ffffff', blocks: [] });
     if (!course.accent) course.accent = '#ff5a36';
@@ -513,22 +520,67 @@ async function showEditor(cid) {
     box.appendChild(add);
     return box;
   }
-  function buttonEditor(b) {
+  // "Card 3 — Which path?" for jump targets
+  function cardLabel(c, k) {
+    const first = (c.blocks || []).find((x) => (x.type === 'heading' || x.type === 'text') && x.text);
+    const snip = first ? String(first.text).replace(/\*\*/g, '').replace(/\s+/g, ' ').trim() : '';
+    return `Card ${k + 1}` + (snip ? ` — ${snip.length > 28 ? snip.slice(0, 27) + '…' : snip}` : '');
+  }
+  // one button action: change a variable ({ v, op, value }) or go to a card ({ go: 'next' | 'end' | cardId })
+  function actionRow(card, b, a, ai) {
+    const remove = () => { b.actions.splice(ai, 1); redraw(); };
+    const otherJump = b.actions.some((x, xi) => xi !== ai && x && x.go);
+    const kinds = [['', 'Choose…'], ['@go', 'Go to a card']];
+    const pick = (val) => {
+      Object.keys(a).forEach((k) => delete a[k]);
+      if (val === '@go') a.go = 'next';
+      else { const d = varById(val); a.v = val; a.op = d ? ACTS[d.type][0][0] : ''; a.value = d && d.type === 'number' ? '1' : ''; }
+      redraw();
+    };
+    const kindSel = (value) => {
+      const k = select(kinds, '', pick, 'Action');
+      if (course.variables.length) {
+        const g = document.createElement('optgroup'); g.label = 'Change a variable';
+        course.variables.forEach((v) => { const o = document.createElement('option'); o.value = v.id; o.textContent = v.name || '(no name)'; g.appendChild(o); });
+        k.appendChild(g);
+      }
+      k.value = value;
+      if (otherJump) { const o = k.querySelector('option[value="@go"]'); o.disabled = true; o.textContent = 'Go to a card (one per button)'; }
+      return k;
+    };
+    if (a.go === undefined) {
+      const r = exprRow(a, ACTS, remove);
+      r.replaceChild(kindSel(varById(a.v) ? a.v : ''), r.firstChild);
+      return r;
+    }
+    const r = document.createElement('div'); r.className = 'expr-row';
+    r.appendChild(kindSel('@go'));
+    const here = course.cards.indexOf(card);
+    const targets = [['next', 'Next card'], ...course.cards.map((c, k) => [c.id, cardLabel(c, k)]).filter((_, k) => k !== here), ['end', 'End of lesson']];
+    const goal = String(a.go);
+    const known = targets.some(([v]) => v === goal);
+    if (!known) targets.unshift([goal, goal === card.id ? '(this card)' : '(deleted card)']);
+    const t = select(targets, goal, (v) => { a.go = v; redraw(); }, 'Go to');
+    r.appendChild(t);
+    if (!known) { r.classList.add('bad'); t.title = 'Pick another card: this one no longer exists.'; }
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'ib'; x.textContent = '×'; x.title = 'Remove';
+    x.addEventListener('click', remove); r.appendChild(x);
+    return r;
+  }
+  function buttonEditor(card, b) {
     const box = document.createElement('div');
     box.appendChild(field('Button label', input(b.label, (v) => { b.label = v; live(); }, 'Continue')));
     if (!Array.isArray(b.actions)) b.actions = [];
     const fl = document.createElement('div'); fl.className = 'fld'; fl.innerHTML = '<span>When clicked</span>';
-    if (!course.variables.length) fl.appendChild(noVarsHint());
-    else b.actions.forEach((a, ai) => fl.appendChild(exprRow(a, ACTS, () => { b.actions.splice(ai, 1); redraw(); })));
+    b.actions.forEach((a, ai) => fl.appendChild(actionRow(card, b, a, ai)));
     const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Action'; add.style.marginTop = '6px';
-    add.disabled = !course.variables.length || b.actions.length >= 10;
+    add.disabled = b.actions.length >= 10;
     add.addEventListener('click', () => { b.actions.push({ v: '', op: '', value: '' }); redraw(); });
-    fl.appendChild(add); box.appendChild(fl);
-    const nx = document.createElement('label'); nx.className = 'chk';
-    nx.innerHTML = '<input type="checkbox"> Then go to the next card';
-    const nc = nx.querySelector('input'); nc.checked = !!b.next;
-    nc.addEventListener('change', () => { b.next = nc.checked || undefined; touch(); });
-    box.appendChild(nx);
+    fl.appendChild(add);
+    if (b.actions.some((a) => a && a.go) && b.actions.some((a) => a && a.v)) {
+      const h = document.createElement('div'); h.className = 'hint'; h.textContent = 'Variable changes happen first, then the jump.'; fl.appendChild(h);
+    }
+    box.appendChild(fl);
     return box;
   }
   function variablesSection() {
@@ -665,7 +717,7 @@ async function showEditor(cid) {
       case 'video': return { id, type, asset: null, caption: '' };
       case 'quiz': return { id, type, question: '', options: ['', ''], correct: 0, explain: '' };
       case 'link': return { id, type, label: 'Learn more', url: 'https://' };
-      case 'button': return { id, type, label: 'Continue', actions: [{ v: '', op: '', value: '' }], next: false };
+      case 'button': return { id, type, label: 'Continue', actions: [{ go: 'next' }] };
       case 'audio': return { id, type, title: '', script: '', voice: '', speed: 1, asset: null, genKey: null, transcript: true, autoplay: false };
     }
   }
@@ -724,7 +776,7 @@ async function showEditor(cid) {
         break;
       }
       case 'audio': w.appendChild(speechEditor(b)); break;
-      case 'button': w.appendChild(buttonEditor(b)); break;
+      case 'button': w.appendChild(buttonEditor(card, b)); break;
       case 'link': {
         w.appendChild(field('Button label', input(b.label, (v) => { b.label = v; live(); })));
         const warn = document.createElement('div'); warn.className = 'warn';
@@ -980,7 +1032,7 @@ async function showStats(cid) {
         <div class="tile"><div class="k">Completed</div><div class="v">${s.completed}<small>${s.viewers ? pct(s.completionRate) : ''}</small></div></div>
         <div class="tile"><div class="k">Average progress</div><div class="v">${s.viewers ? pct(s.avgProgress) : '—'}</div></div>
       </div>
-      <div class="panel" id="funnelP"><h3>How far people got</h3><p class="note">Share of viewers who reached each card. The biggest drops show where people stop.</p><div class="funnel" id="funnel"></div></div>
+      <div class="panel" id="funnelP"><h3>How far people got</h3><p class="note">Share of viewers who saw each card. The biggest drops show where people stop.</p><div class="funnel" id="funnel"></div></div>
       <div class="panel"><h3>New viewers, last 30 days</h3><p class="note">First-time viewers per day.</p><div class="daily" id="daily"></div><div class="daily-ax"><span>30 days ago</span><span>Today</span></div></div>
       <div class="panel" id="audP"><h3>Listening</h3><p class="note">How much of each recording people played. "Finished" means at least 90%.</p><div id="aud"></div></div>
       <div class="panel" id="quizP"><h3>Quiz answers</h3><p class="note">How viewers answered each question. Counts each viewer's first answer, or their latest one where changing answers is allowed.</p><div id="quizzes"></div></div>

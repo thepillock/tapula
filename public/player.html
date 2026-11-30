@@ -26,7 +26,7 @@
 <script>
 (function(){
   var D = window.__TAPULA__, C = D.course, preview = D.preview;
-  var KEY_V = 'tapula_viewer', KEY_P = 'tapula_pos_' + C.id, KEY_A = 'tapula_ans_' + C.id, KEY_F = 'tapula_far_' + C.id, KEY_VARS = 'tapula_vars_' + C.id;
+  var KEY_V = 'tapula_viewer', KEY_P = 'tapula_pos_' + C.id, KEY_A = 'tapula_ans_' + C.id, KEY_F = 'tapula_far_' + C.id, KEY_VARS = 'tapula_vars_' + C.id, KEY_PATH = 'tapula_path_' + C.id, KEY_SEEN = 'tapula_seen_' + C.id;
   function rand(){ var a='abcdefghijkmnpqrstuvwxyz23456789',s='',r=new Uint8Array(16); crypto.getRandomValues(r); for(var i=0;i<16;i++)s+=a[r[i]%32]; return s; }
   function ls(k,v){ try{ if(v===undefined) return localStorage.getItem(k); if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v); }catch(e){ return null; } }
   var viewer = ls(KEY_V); if(!viewer || !/^[a-z0-9]{8,40}$/.test(viewer)){ viewer = rand(); ls(KEY_V, viewer); }
@@ -47,7 +47,9 @@
   var furthest = -1;
   var answers = {}; try { answers = JSON.parse(ls(KEY_A) || '{}') || {}; } catch(e) { answers = {}; }
   var far = parseInt(ls(KEY_F) || '0', 10) || 0;
-  var vars = null; try { vars = JSON.parse(ls(KEY_VARS) || 'null'); } catch(e) { vars = null; }
+  function lsJson(k){ try { return JSON.parse(ls(k) || 'null'); } catch(e) { return null; } }
+  var vars = lsJson(KEY_VARS), path = lsJson(KEY_PATH), seen = lsJson(KEY_SEEN);
+  var sentSeen = {};
 
   track({e:'view'});
   var player = TapPlayer.play(document.getElementById('root'), C, {
@@ -55,9 +57,13 @@
     start: start,
     answers: answers,
     furthest: far,
+    path: Array.isArray(path) ? path : null,
+    seen: Array.isArray(seen) ? seen : null,
     vars: vars,
     onVars: function(v){ ls(KEY_VARS, JSON.stringify(v)); },
-    onChange: function(i, count, isEnd){
+    onChange: function(i, count, isEnd, info){
+      if(info && info.cardId && !sentSeen[info.cardId]){ sentSeen[info.cardId] = 1; track({e:'seen', k:info.cardId}); }
+      if(info){ ls(KEY_PATH, JSON.stringify(info.path)); ls(KEY_SEEN, JSON.stringify(info.seen)); }
       if(i > furthest){ furthest = i; track({e:'progress', i:i}); }
       if(i > far){ far = i; ls(KEY_F, String(far)); }
       ls(KEY_P, isEnd ? null : String(i));
@@ -69,7 +75,7 @@
   if(start > 0){
     var r = document.createElement('div'); r.className='resume';
     r.innerHTML = '<span>Picked up at card '+(start+1)+'</span><button type="button">Start over</button>';
-    r.querySelector('button').onclick = function(){ player.reset(); player.go(0); r.classList.add('gone'); };
+    r.querySelector('button').onclick = function(){ player.reset(); r.classList.add('gone'); };
     document.body.appendChild(r);
     setTimeout(function(){ r.classList.add('gone'); }, 6000);
   }

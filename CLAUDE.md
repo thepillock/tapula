@@ -32,6 +32,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
    - Added: quizzes/polls can require an answer before moving on; quizzes/polls can let learners change their answer; the progress bar can be clicked to jump to any card already reached.
 7. **Live/test split and CI:** added a `test` branch and a GitHub Actions workflow that builds and publishes images to GHCR on every push.
 8. **Variables:** per-lesson text/number/boolean variables, `${name}` in text, a Button block whose actions change values, and per-block display rules (all/any).
+9. **Branching:** button actions can go to any card (replacing the old "go to next card" checkbox). Back retraces the learner's route, and stats count cards actually seen.
 
 ---
 
@@ -90,7 +91,8 @@ Checked against `server.js` on 2026-11-30.
 ## Stats
 
 - Each browser gets an anonymous random ID in `localStorage`. Stats count browsers, not people.
-- Recorded: views, furthest card reached, completion, the first answer to each quiz, and the highest percentage of each recording played.
+- Recorded: views, furthest card reached, completion, which cards each viewer saw (`seen` table, by card id), the first answer to each quiz, and the highest percentage of each recording played.
+- The "How far people got" chart counts viewers who **saw** each card. Viewers recorded before `seen` existed fall back to cards `0..furthest`.
 
 ---
 
@@ -111,11 +113,17 @@ Checked against `server.js` on 2026-11-30.
 - Stored in the lesson JSON:
   - `variables: [{ id, name, type: 'text'|'number'|'boolean', initial }]` (cleaned by `sanitizeVariables` in `server.js`).
   - Any block may have `show: { match: 'all'|'any', rules: [{ v: <variable id>, op, value }] }`.
-  - Button block: `{ type: 'button', label, actions: [{ v, op, value }], next }`.
+  - Button block: `{ type: 'button', label, actions: [...] }`. Each action is a variable change `{ v, op, value }` or a jump `{ go: 'next' | 'end' | <card id> }`. At most one jump; changes run first. The old `next: true` is migrated to `{ go: 'next' }` by the editor and still honoured by the player.
 - Rule ops: number `eq ne lt le gt ge`; text `is not has empty filled` (case-insensitive); boolean `true false`. Action ops: number `set add sub`; text `set`; boolean `true false toggle`.
 - `${name}` works in headings, text, captions, quiz text, button/link labels and speech titles/transcripts (not in generated audio). Unknown names are left as typed; values are escaped.
 - The engine is `Vars()` in `player.js`. It updates text and shows/hides blocks in place (no card rebuild). Hidden "must answer" quizzes don't block.
 - Values are saved per browser in `localStorage` (`tapula_vars_<lessonId>`) and reset by "Start over" and "Start again". They're not sent to the server or shown in stats.
+
+**Branching**
+- Jump targets are card ids, so reordering cards keeps links. A deleted target is ignored by the player and shown as "(deleted card)" in the editor.
+- The player keeps the learner's route (`path`). Back pops it; going to a card already on the route truncates it, like browser history. Saved as `tapula_path_<lessonId>` (card ids); seen cards as `tapula_seen_<lessonId>` (these are the clickable progress-bar segments).
+- The "must answer" lock only checks the current card, so jumping past a required question doesn't trap the learner.
+- Swiping forward is still linear, so a branch's last card should have a button that jumps to where the paths rejoin. Card-level display conditions (planned next) will let skipped branches stay hidden.
 - The editor canvas and thumbnails show every block with starting values; blocks with rules get an "if" badge.
 
 **Player**

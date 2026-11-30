@@ -107,6 +107,13 @@ db.exec(`
     at INTEGER NOT NULL,
     PRIMARY KEY (course_id, viewer_id, block_id)
   );
+  CREATE TABLE IF NOT EXISTS seen (
+    course_id TEXT NOT NULL,
+    viewer_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (course_id, viewer_id, card_id)
+  );
 `);
 
 for (const col of ['created_by', 'updated_by']) {
@@ -123,6 +130,9 @@ const q = {
   deleteViews: db.prepare('DELETE FROM views WHERE course_id = ?'),
   deleteAnswers: db.prepare('DELETE FROM answers WHERE course_id = ?'),
   deleteListens: db.prepare('DELETE FROM listens WHERE course_id = ?'),
+  deleteSeen: db.prepare('DELETE FROM seen WHERE course_id = ?'),
+  seen: db.prepare('INSERT OR IGNORE INTO seen (course_id, viewer_id, card_id, at) VALUES (?, ?, ?, ?)'),
+  statSeen: db.prepare('SELECT viewer_id, card_id FROM seen WHERE course_id = ?'),
   listen: db.prepare(`INSERT INTO listens (course_id, viewer_id, block_id, pct, at) VALUES (?, ?, ?, ?, ?)
                       ON CONFLICT(course_id, viewer_id, block_id) DO UPDATE SET pct = MAX(pct, excluded.pct), at = excluded.at`),
   statListens: db.prepare('SELECT block_id, COUNT(*) AS n, AVG(pct) AS avg, SUM(pct >= 90) AS done FROM listens WHERE course_id = ? GROUP BY block_id'),
@@ -365,6 +375,13 @@ function courseStats(id, course) {
   const cards = course.cards || [];
   const n = cards.length;
   const reach = new Array(n).fill(0);
+  const cardIndex = new Map(cards.map((c, k) => [c && c.id, k]));
+  const seenBy = new Map(); // viewer -> Set of card indices
+  for (const r of q.statSeen.all(id)) {
+    const k = cardIndex.get(r.card_id); if (k === undefined) continue;
+    if (!seenBy.has(r.viewer_id)) seenBy.set(r.viewer_id, new Set());
+    seenBy.get(r.viewer_id).add(k);
+  }
   let completed = 0, visits = 0, progressSum = 0;
   const day = 864e5;
   const today = Math.floor(now() / day);
@@ -373,7 +390,9 @@ function courseStats(id, course) {
     visits += v.visits;
     if (v.completed_at) completed++;
     const f = Math.min(v.furthest, n); // index n == finished
-    for (let k = 0; k <= Math.min(f, n - 1); k++) reach[k]++;
+    const saw = seenBy.get(v.viewer_id);
+    if (saw) for (const k of saw) reach[k]++;
+    else for (let k = 0; k <= Math.min(f, n - 1); k++) reach[k]++; // tracked before 'seen' existed
     progressSum += n ? (v.completed_at ? 1 : Math.min(f + 1, n) / n) : 0;
     const d = today - Math.floor(v.first_at / day);
     if (d >= 0 && d < 30) daily[29 - d]++;
@@ -609,6 +628,9 @@ async function route(req, res) {
       const i = Math.max(0, Math.min(Number(b.i) | 0, n));
       q.viewEnsure.run(cid, vid, t, t, n); // in case 'view' was lost
       q.viewProgress.run(i, n, t, i, n, t, cid, vid);
+    } else if (b.e === 'seen' && typeof b.k === 'string' && cards.some((c) => c && c.id === b.k)) {
+      q.viewEnsure.run(cid, vid, t, t, n);
+      q.seen.run(cid, vid, b.k, t);
     } else if (b.e === 'listen' && /^[a-z0-9]{4,40}$/.test(String(b.b || ''))) {
       q.listen.run(cid, vid, String(b.b), Math.max(0, Math.min(Number(b.p) | 0, 100)), t);
     } else if (b.e === 'answer' && /^[a-z0-9]{4,40}$/.test(String(b.b || ''))) {
@@ -756,7 +778,7 @@ async function route(req, res) {
         return sendJson(res, 200, { updatedAt: t });
       }
       if (!sub && m === 'DELETE') {
-        q.deleteCourse.run(id); q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id);
+        q.deleteCourse.run(id); q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); q.deleteSeen.run(id);
         collectGarbageMedia().catch((e) => console.error(e));
         return send(res, 204, '');
       }
@@ -773,7 +795,7 @@ async function route(req, res) {
         return sendJson(res, 201, { id: nid });
       }
       if (sub === 'stats' && m === 'GET') return sendJson(res, 200, courseStats(id, JSON.parse(row.data)));
-      if (sub === 'stats/reset' && m === 'POST') { q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); return send(res, 204, ''); }
+      if (sub === 'stats/reset' && m === 'POST') { q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); q.deleteSeen.run(id); return send(res, 204, ''); }
     }
     return fail(res, 404, 'Not found.');
   }

@@ -242,3 +242,4 @@ select.in{appearance:auto;padding:7px 8px}
 .cond-match{margin-top:6px;font-size:12.5px;color:var(--muted)}
 .cond-match select.in{width:auto;padding:4px 6px;font-size:12.5px}
 .sec code{font-size:11.5px;background:#f1ece4;padding:1px 4px;border-radius:4px}
+.expr-row.bad select.in:nth-child(2){border-color:#c0392b;color:#c0392b}

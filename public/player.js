@@ -219,7 +219,15 @@ function play(root,course,opt){
   var answers=opt.answers||{};
   var vx=Vars(course.variables,opt.vars,false);
   function varsChanged(){vx.refresh();paintNav();if(opt.onVars)opt.onVars(vx.values());}
-  function onAction(b){vx.apply(b.actions);varsChanged();if(b.next)go(i+1);}
+  // button: run variable changes first, then the (last) jump: 'next', 'end' or a card id
+  function onAction(b){
+    vx.apply(b.actions);varsChanged();
+    var g=null;(Array.isArray(b.actions)?b.actions:[]).forEach(function(a){if(a&&a.go)g=String(a.go);});
+    if(!g&&b.next)g='next'; // older lessons
+    if(!g)return;
+    var n=g==='next'?i+1:g==='end'?N-1:(idx[g]!=null?idx[g]:-1);
+    if(n>=0&&n!==i)go(n);
+  }
   var els=cards.map(function(c){return renderCard(c,{media:opt.media,accent:accent,vx:vx,onAction:onAction,answers:answers,onAnswer:function(id,k){answers[id]=k;if(opt.onAnswer)opt.onAnswer(id,k);},onListen:opt.onListen});});
   var end=h('div','tp-card tp-dark tp-end');end.style.background='#16151a';
   end.innerHTML='<div class="tp-scroll"><div class="tp-inner"><div class="tp-done">✓</div><h2 class="tp-h">You’re done</h2><div class="tp-t">'+esc(course.title||'')+'</div><button type="button" class="tp-again">Start again</button></div></div>';
@@ -260,10 +268,18 @@ function play(root,course,opt){
   nav.appendChild(prev);nav.appendChild(count);nav.appendChild(next);clip.appendChild(nav);
   root.appendChild(frame);
   root.appendChild(h('div','tp-caption','Drag the card or use ← → keys'));
-  var i=0,N=els.length,far=Math.max(0,Math.min(N-1,opt.furthest||0));
+  var i=0,N=els.length;
+  var idx=Object.create(null);cards.forEach(function(c,k){if(c&&c.id)idx[c.id]=k;});
+  var cid=function(k){return k<cards.length&&cards[k]?cards[k].id:null;};
+  // cards this browser has seen (progress-bar segments you can click)
+  var seen={};
+  if(Array.isArray(opt.seen))opt.seen.forEach(function(id){if(idx[id]!=null)seen[idx[id]]=1;});
+  else{var f0=Math.max(0,Math.min(N-1,opt.furthest||0));for(var k0=0;k0<=f0;k0++)seen[k0]=1;}
+  // the learner's route, so Back retraces jumps (card indices, oldest first)
+  var path=[];
+  if(Array.isArray(opt.path))opt.path.forEach(function(id){if(idx[id]!=null)path.push(idx[id]);});
   var toast=h('div','tp-toast');clip.appendChild(toast);var toastT=0;
   function blockedAt(k){return !!els[k].querySelector('.tp-quiz[data-required]:not(.answered):not([hidden])');}
-  function maxReach(){for(var k=0;k<N;k++)if(blockedAt(k))return k;return N-1;}
   function nudge(){
     toast.textContent='Answer the question to continue';toast.classList.add('show');
     clearTimeout(toastT);toastT=setTimeout(function(){toast.classList.remove('show');},2200);
@@ -276,13 +292,16 @@ function play(root,course,opt){
     hint.style.visibility=locked?'hidden':'';
     Array.prototype.forEach.call(prog.children,function(s,k){
       s.classList.toggle('on',k<=i);
-      s.classList.toggle('reach',k<=far&&k!==i&&k<=maxReach());
+      s.classList.toggle('reach',!!seen[k]&&k!==i);
     });
   }
   track.addEventListener('tp-answered',paintNav);
-  function go(n,anim){
+  // how: undefined = forward or jump, 'back' = retracing (path already popped), 'reset', 'init'
+  function go(n,how){
     n=Math.max(0,Math.min(N-1,n));
-    if(n>i){var mr=maxReach();if(n>mr){n=Math.max(mr,i);if(n===i)nudge();}}
+    var anim=how!=='init';
+    if(!how&&n!==i&&path.indexOf(n)<0&&blockedAt(i)){nudge();n=i;} // required question on this card
+    if(!how&&n!==i&&i<N-1){var at=path.indexOf(n);if(at>=0)path=path.slice(0,at);else path.push(i);}
     closeSheet();
     if(n>0)hint.classList.add('gone');
     i=n;
@@ -293,19 +312,26 @@ function play(root,course,opt){
       e.setAttribute('aria-hidden',k!==i?'true':'false');
       e.inert=k!==i;
     });
-    if(i>far)far=i;
+    if(i<cards.length)seen[i]=1;
     paintNav();
     frame.classList.toggle('tp-on-light',els[i].classList.contains('tp-light'));
     count.textContent=i<cards.length?(i+1)+' / '+cards.length:'';
-    prev.disabled=i===0||i===N-1;next.disabled=i===N-1;
+    prev.disabled=(i===0&&!path.length)||i===N-1;next.disabled=i===N-1;
     var ap=els[i].querySelector('.tp-aud[data-autoplay] audio');
     if(ap&&ap.paused&&anim!==false){try{var pr=ap.play();if(pr&&pr.catch)pr.catch(function(){});}catch(_){}}
-    if(opt.onChange)opt.onChange(i,cards.length,i===N-1);
+    if(opt.onChange)opt.onChange(i,cards.length,i===N-1,{cardId:cid(i),path:path.map(cid).filter(Boolean),seen:Object.keys(seen).map(Number).sort(function(a,b){return a-b;}).map(cid).filter(Boolean)});
   }
-  prev.addEventListener('click',function(){go(i-1);});
+  function back(){
+    if(i===N-1)return;
+    if(path.length)go(path.pop(),'back');
+    else if(i>0)go(i-1,'back');
+    else go(i,'back');
+  }
+  prev.addEventListener('click',back);
   next.addEventListener('click',function(){go(i+1);});
-  function reset(){vx.reset();varsChanged();}
-  end.querySelector('.tp-again').addEventListener('click',function(){reset();go(0);});
+  // back to the first card with starting values and an empty route
+  function reset(){vx.reset();path=[];varsChanged();go(0,'reset');}
+  end.querySelector('.tp-again').addEventListener('click',reset);
 
   /* ---- drag / swipe: touch events for fingers, pointer events for mouse & pen ---- */
   var sx=0,sy=0,st=0,dx=0,down=false,drag=false,moved=false;
@@ -329,7 +355,7 @@ function play(root,course,opt){
     if(!down)return;down=false;if(!drag)return;drag=false;
     var w=clip.clientWidth,v=dx/Math.max(1,Date.now()-st);
     if(dx<-w*0.18||(v<-0.35&&dx<-25))go(i+1);
-    else if(dx>w*0.18||(v>0.35&&dx>25))go(i-1);
+    else if(dx>w*0.18||(v>0.35&&dx>25))back();
     else go(i);
   }
   track.addEventListener('touchstart',function(e){
@@ -361,13 +387,13 @@ function play(root,course,opt){
   function key(e){
     var t=e.target;if(t&&t.closest&&t.closest('input,textarea'))return;
     if(e.key==='ArrowRight'||e.key==='PageDown'){go(i+1);}
-    else if(e.key==='ArrowLeft'||e.key==='PageUp'){go(i-1);}
+    else if(e.key==='ArrowLeft'||e.key==='PageUp'){back();}
     else if(e.key==='Escape'&&sheetOpen){closeSheet();}
     else if(e.key==='Escape'&&opt.onExit){opt.onExit();}
   }
   window.addEventListener('keydown',key);
-  go(Math.min(opt.start||0,N-1),false);
-  return {go:go,reset:reset,destroy:function(){window.removeEventListener('keydown',key);root.innerHTML='';root.classList.remove('tp-root');}};
+  go(Math.min(opt.start||0,N-1),'init');
+  return {go:function(n){go(n);},reset:reset,destroy:function(){window.removeEventListener('keydown',key);root.innerHTML='';root.classList.remove('tp-root');}};
 }
 window.TapPlayer={renderCard:renderCard,play:play,esc:esc};
 })();
