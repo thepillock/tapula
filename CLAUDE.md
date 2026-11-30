@@ -34,6 +34,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
 8. **Variables:** per-lesson text/number/boolean variables, `${name}` in text, a Button block whose actions change values, and per-block display rules (all/any).
 9. **Branching:** button actions can go to any card (replacing the old "go to next card" checkbox). Back retraces the learner's route, and stats count cards actually seen.
 10. **Card rules and locks:** cards can have display rules (hidden cards are skipped) and a "No swiping forward" option so learners must use a button.
+11. **Editor tabs:** the settings panel was split into Blocks / Card / Lesson tabs, and background images moved from a "fill" image block to the card's own settings.
 
 ---
 
@@ -100,7 +101,9 @@ Checked against `server.js` on 2026-11-30.
 ## Features
 
 **Editor**
-- Card blocks: heading, text, image (inline or full-bleed), video, speech, quiz, poll, button link, action button.
+- Settings panel tabs: **Blocks** (the card's content), **Card N** (background colour/image, overlay, text colour, shadow, no swiping forward, display rules, move/duplicate/delete), **Lesson** (variables, accent colour). The chosen tab is remembered (`localStorage` `tapula_ed_tab`).
+- Card blocks: heading, text, image, video, speech, quiz, poll, button link, action button.
+- Card background image is `card.image` (a media id). Older lessons used an image block with `fill: true`: the editor moves it to `card.image` on open, and the player still reads the old form. `mediaIdsIn`, link previews and Export all include `card.image`.
 - Lesson variables panel (name, type, starting value). Renaming a variable updates its `${name}` uses; deleting one removes the rules/actions that use it.
 - Drag to reorder, autosave, Draft/Live toggle, untracked preview, standalone HTML export.
 - Shows who last edited each lesson.

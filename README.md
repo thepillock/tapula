@@ -3,7 +3,7 @@
 Self-hosted, swipeable micro-lessons.
 
 - **Accounts:** one admin creates editor accounts. New editors pick their own password on first sign-in, everyone can change their password, and the admin can reset, disable or delete accounts.
-- **Editor:** build lessons from cards. Each card can hold headings, text, images (optionally full-bleed), video, **speech** (type a script, pick a voice, and Tapula generates the narration), quizzes or polls (feedback shows in a pop-up sheet), button links, and action buttons. Drag to reorder; changes autosave.
+- **Editor:** build lessons from cards. Each card has a background colour or photo, and can hold headings, text, images, video, **speech** (type a script, pick a voice, and Tapula generates the narration), quizzes or polls (feedback shows in a pop-up sheet), button links, and action buttons. Drag to reorder; changes autosave. The settings panel has three tabs: the card's blocks, the card's own settings, and lesson-wide settings.
 - **Variables:** each lesson can have text, number and true/false variables. Show a value in any text with `${name}`, change values with action buttons (set, add, subtract, toggle), and show any block only when its rules match (all or any of them). Values are saved in the learner's browser with their progress and reset when they start over.
 - **Branching:** a button can also jump to any card (or the end), so learners can take different paths. Back retraces the path they took, and stats count the cards each viewer actually saw.
 - **Card rules:** whole cards can be shown only when their rules match (hidden cards are skipped), and any card can turn off swiping forward so learners have to pick a button.

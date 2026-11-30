@@ -189,8 +189,9 @@ function renderCard(card,opt){
   var vx=opt.vx;
   var media=opt.media||function(){return '';};
   var blocks=card.blocks||[];
-  var fill=null;
-  for(var k=0;k<blocks.length;k++){if(blocks[k].type==='image'&&blocks[k].fill&&blocks[k].asset){fill=blocks[k];break;}}
+  // background image: card.image, or (older lessons) an image block marked 'fill'
+  var fill=card.image?{asset:card.image}:null;
+  if(!fill)for(var k=0;k<blocks.length;k++){if(blocks[k].type==='image'&&blocks[k].fill&&blocks[k].asset){fill=blocks[k];break;}}
   var bg=card.bg||'#ffffff';
   var overlay=fill?(card.overlay||'auto'):'none';
   var tone=card.text||'auto';

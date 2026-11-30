@@ -353,7 +353,10 @@ function templateCourse() {
 }
 function mediaIdsIn(course) {
   const ids = new Set();
-  for (const c of course.cards || []) for (const b of c.blocks || []) if (b && b.asset) ids.add(String(b.asset));
+  for (const c of course.cards || []) {
+    if (c && c.image) ids.add(String(c.image)); // card background
+    for (const b of c.blocks || []) if (b && b.asset) ids.add(String(b.asset));
+  }
   return ids;
 }
 async function collectGarbageMedia() {
@@ -563,7 +566,12 @@ async function ttsSpeech(text, voice, speed) {
 async function renderPlayer(req, res, row, preview) {
   const course = rowToCourse(row);
   const tpl = await readPublic('player.html');
-  const firstImg = (course.cards || []).flatMap((c) => c.blocks || []).find((b) => b.type === 'image' && b.asset);
+  let firstImg = null; // first picture in the lesson: a card background or an image block
+  for (const c of course.cards || []) {
+    if (c && c.image) { firstImg = { asset: c.image }; break; }
+    const b = (c.blocks || []).find((x) => x && x.type === 'image' && x.asset);
+    if (b) { firstImg = b; break; }
+  }
   const firstText = (course.cards || []).flatMap((c) => c.blocks || []).find((b) => b.type === 'text' && b.text);
   const desc = firstText ? withStartValues(firstText.text, course.variables).replace(/\*\*/g, '').slice(0, 180) : `${(course.cards || []).length} cards · swipe to learn`;
   const base = baseUrl(req);

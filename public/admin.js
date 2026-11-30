@@ -12,6 +12,9 @@ const LABEL = { heading: ['H', 'Heading'], text: ['¶', 'Text'], image: ['▣', 
 const AUD_TYPES = ['audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'];
 const SPEEDS = [[0.8, 'Slow'], [0.9, 'Relaxed'], [1, 'Normal'], [1.1, 'Brisk'], [1.25, 'Fast']];
 let voicesP = null;
+let insTab = (() => { try { return localStorage.getItem('tapula_ed_tab'); } catch (e) { return null; } })();
+if (!['blocks', 'card', 'lesson'].includes(insTab)) insTab = 'blocks';
+let tabScrollReset = false; // scroll the side panel to the top after switching tab
 /* lesson variables: comparisons (rules) and changes (button actions) per type */
 const OPS = {
   number: [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']],
@@ -343,15 +346,23 @@ async function showEditor(cid) {
   try { course = await api('GET', '/api/courses/' + cid); }
   catch (e) { return message('Lesson not found', esc(e.message) + ' <a href="#">Back to lessons</a>'); }
   if (!alive) return;
+  let migrated = false;
   normalize();
+  if (migrated) touch();
 
   function normalize() {
     if (!Array.isArray(course.cards)) course.cards = [];
     course.cards.forEach((c) => {
       if (!c.id) c.id = rid();
       if (!Array.isArray(c.blocks)) c.blocks = [];
+      const fillAt = c.blocks.findIndex((b) => b && b.type === 'image' && b.fill && b.asset);
+      if (fillAt >= 0) { // old way to set a background image
+        if (!c.image) c.image = c.blocks[fillAt].asset;
+        c.blocks.splice(fillAt, 1); migrated = true;
+      }
       c.blocks.forEach((b) => {
         if (!b.id) b.id = rid();
+        if (b.type === 'image' && 'fill' in b) { delete b.fill; migrated = true; }
         if (b.type === 'button' && b.next) { // old 'Then go to the next card' checkbox
           if (!Array.isArray(b.actions)) b.actions = [];
           if (!b.actions.some((a) => a && a.go)) b.actions.push({ go: 'next' });
@@ -511,7 +522,8 @@ async function showEditor(cid) {
   }
   function noVarsHint() {
     const p = document.createElement('div'); p.className = 'hint';
-    p.textContent = 'Add a variable under “Lesson variables” (below the blocks) first.';
+    p.innerHTML = 'Add a variable on the <button type="button" class="linkbtn">Lesson tab</button> first.';
+    p.querySelector('button').addEventListener('click', () => setTab('lesson'));
     return p;
   }
   function condEditor(b, what = '') {
@@ -665,31 +677,89 @@ async function showEditor(cid) {
     const ins = $('#insp'); const scroll = ins.scrollTop; ins.innerHTML = '';
     const card = course.cards[sel]; if (!card) return;
 
-    const cs = section('Card ' + (sel + 1) + ' style');
-    const bgl = document.createElement('div'); bgl.className = 'sub-l'; bgl.textContent = 'Background'; cs.appendChild(bgl);
-    cs.appendChild(swatchRow(SWATCHES, card.bg, (col) => { card.bg = col; live(); }));
-    const hasFill = card.blocks.some((b) => b.type === 'image' && b.fill && b.asset);
-    const segCtl = (label, options, value, on) => {
-      const wrap = document.createElement('div'); wrap.className = 'ctl';
-      wrap.innerHTML = `<div class="sub-l">${esc(label)}</div><div class="seg" role="radiogroup"></div>`;
-      const g = wrap.querySelector('.seg');
-      options.forEach(([v, l]) => {
-        const bt = document.createElement('button'); bt.type = 'button'; bt.textContent = l; bt.setAttribute('role', 'radio');
-        const set = () => g.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === bt); x.setAttribute('aria-checked', x === bt); });
-        if (v === value) set();
-        bt.addEventListener('click', () => { set(); on(v); });
-        g.appendChild(bt);
+    // tab bar: Blocks (this card's content) · Card N (its settings) · Lesson (lesson-wide)
+    const hasRules = card.show && Array.isArray(card.show.rules) && card.show.rules.length;
+    const tabs = document.createElement('div'); tabs.className = 'itabs'; tabs.setAttribute('role', 'tablist');
+    [['blocks', 'Blocks'], ['card', `Card ${sel + 1}`], ['lesson', 'Lesson']].forEach(([key, label]) => {
+      const t = document.createElement('button'); t.type = 'button'; t.setAttribute('role', 'tab');
+      t.className = 'itab' + (insTab === key ? ' on' : ''); t.setAttribute('aria-selected', insTab === key);
+      t.textContent = label;
+      if (key === 'card' && (hasRules || card.lock)) { const f = document.createElement('span'); f.className = 'itab-flags'; f.textContent = (hasRules ? 'if' : '') + (hasRules && card.lock ? ' ' : '') + (card.lock ? '⇥' : ''); t.appendChild(f); }
+      if (key === 'blocks') { const n = document.createElement('span'); n.className = 'itab-n'; n.textContent = card.blocks.length; t.appendChild(n); }
+      t.addEventListener('click', () => setTab(key));
+      tabs.appendChild(t);
+    });
+    ins.appendChild(tabs);
+
+    if (insTab === 'card') ins.appendChild(cardSection(card));
+    else if (insTab === 'lesson') {
+      ins.appendChild(variablesSection());
+      const ls = section('Accent colour');
+      ls.appendChild(swatchRow(ACCENTS, course.accent, (col) => { course.accent = col; touch(); renderStage(); renderRail(); }));
+      const h = document.createElement('div'); h.className = 'hint'; h.textContent = 'Used for buttons, quiz highlights and the “next” button.'; ls.appendChild(h);
+      ins.appendChild(ls);
+    } else {
+      const bs = section('Blocks on card ' + (sel + 1));
+      if (!card.blocks.length) { const p = document.createElement('div'); p.className = 'hint'; p.style.marginBottom = '10px'; p.textContent = 'This card is empty. Add a block below.'; bs.appendChild(p); }
+      card.blocks.forEach((b, bi) => bs.appendChild(blockEditor(card, b, bi)));
+      const adds = document.createElement('div'); adds.className = 'adds';
+      Object.keys(LABEL).forEach((type) => {
+        const btn = document.createElement('button'); btn.type = 'button'; btn.innerHTML = `<b>${LABEL[type][0]}</b>${LABEL[type][1]}`;
+        btn.addEventListener('click', () => {
+          card.blocks.push(newBlock(type)); touch(); renderAll();
+          const all = $('#insp').querySelectorAll('.blk'); const last = all[all.length - 1];
+          if (last) { last.scrollIntoView({ block: 'nearest' }); const f = last.querySelector('input.in,textarea'); if (f) f.focus(); }
+        });
+        adds.appendChild(btn);
       });
-      return wrap;
-    };
+      bs.appendChild(adds); ins.appendChild(bs);
+    }
+    ins.scrollTop = tabScrollReset ? 0 : scroll;
+    tabScrollReset = false;
+  }
+  function setTab(key) {
+    if (insTab === key) return;
+    insTab = key; tabScrollReset = true;
+    try { localStorage.setItem('tapula_ed_tab', key); } catch (e) { /* private mode */ }
+    renderInsp();
+  }
+  function segCtl(label, options, value, on) {
+    const wrap = document.createElement('div'); wrap.className = 'ctl';
+    wrap.innerHTML = `<div class="sub-l">${esc(label)}</div><div class="seg" role="radiogroup"></div>`;
+    const g = wrap.querySelector('.seg');
+    options.forEach(([v, l]) => {
+      const bt = document.createElement('button'); bt.type = 'button'; bt.textContent = l; bt.setAttribute('role', 'radio');
+      const set = () => g.querySelectorAll('button').forEach((x) => { x.classList.toggle('on', x === bt); x.setAttribute('aria-checked', x === bt); });
+      g.appendChild(bt); // before set(), which marks buttons already in the group
+      if (v === value) set();
+      bt.addEventListener('click', () => { set(); on(v); });
+    });
+    return wrap;
+  }
+  // the Card tab: background, text, navigation, display rules, and card actions
+  function cardSection(card) {
+    const cs = section('Background');
+    const bgl = document.createElement('div'); bgl.className = 'sub-l'; bgl.textContent = 'Colour'; cs.appendChild(bgl);
+    cs.appendChild(swatchRow(SWATCHES, card.bg, (col) => { card.bg = col; live(); }));
+    const il = document.createElement('div'); il.className = 'sub-l'; il.textContent = 'Image'; cs.appendChild(il);
+    // mediaPicker edits a block's .asset; point it at the card's image instead
+    const bgPick = mediaPicker({ type: 'image', get asset() { return card.image || null; }, set asset(v) { card.image = v || undefined; } });
+    if (card.image) {
+      const rm = document.createElement('button'); rm.type = 'button'; rm.className = 'btn sm'; rm.textContent = 'Remove';
+      rm.addEventListener('click', () => { delete card.image; touch(); renderAll(); });
+      bgPick.querySelector('.pick > div:last-of-type').appendChild(rm);
+    }
+    cs.appendChild(bgPick);
+    if (card.image) cs.appendChild(segCtl('Photo overlay', [['auto', 'Gradient'], ['dark', 'Darken'], ['light', 'Lighten'], ['none', 'None']], card.overlay || 'auto', (v) => { card.overlay = v === 'auto' ? undefined : v; live(); }));
     cs.appendChild(segCtl('Text colour', [['auto', 'Auto'], ['light', 'Light'], ['dark', 'Dark']], card.text || 'auto', (v) => { card.text = v === 'auto' ? undefined : v; live(); }));
-    if (hasFill) cs.appendChild(segCtl('Photo overlay', [['auto', 'Gradient'], ['dark', 'Darken'], ['light', 'Lighten'], ['none', 'None']], card.overlay || 'auto', (v) => { card.overlay = v === 'auto' ? undefined : v; live(); }));
     const sh = document.createElement('label'); sh.className = 'chk';
     sh.innerHTML = '<input type="checkbox"> Text shadow <span class="muted">(helps text stand out on photos)</span>';
     const shc = sh.querySelector('input'); shc.checked = !!card.shadow;
     shc.addEventListener('change', () => { card.shadow = shc.checked || undefined; live(); });
     cs.appendChild(sh);
-    const lk = document.createElement('label'); lk.className = 'chk';
+
+    const nl = document.createElement('div'); nl.className = 'sub-l'; nl.textContent = 'Moving on'; cs.appendChild(nl);
+    const lk = document.createElement('label'); lk.className = 'chk'; lk.style.marginTop = '0';
     lk.innerHTML = '<input type="checkbox"> No swiping forward <span class="muted">(a button moves on)</span>';
     const lkc = lk.querySelector('input'); lkc.checked = !!card.lock;
     lkc.addEventListener('change', () => { card.lock = lkc.checked || undefined; touch(); renderAll(); });
@@ -700,36 +770,15 @@ async function showEditor(cid) {
       cs.appendChild(wn);
     }
     cs.appendChild(condEditor(card, 'this card '));
+
     const acts = document.createElement('div'); acts.className = 'row card-acts';
     acts.innerHTML = `<button class="btn sm" data-a="up" ${sel === 0 ? 'disabled' : ''}>↑ Move</button><button class="btn sm" data-a="down" ${sel === course.cards.length - 1 ? 'disabled' : ''}>↓ Move</button><button class="btn sm" data-a="dup">Duplicate</button><button class="btn sm danger" data-a="del" ${course.cards.length < 2 ? 'disabled' : ''}>Delete</button>`;
     acts.querySelector('[data-a=up]').addEventListener('click', () => { const [m] = course.cards.splice(sel, 1); course.cards.splice(sel - 1, 0, m); sel--; touch(); renderAll(); });
     acts.querySelector('[data-a=down]').addEventListener('click', () => { const [m] = course.cards.splice(sel, 1); course.cards.splice(sel + 1, 0, m); sel++; touch(); renderAll(); });
     acts.querySelector('[data-a=dup]').addEventListener('click', () => { const copy = JSON.parse(JSON.stringify(card)); copy.id = rid(); copy.blocks.forEach((b) => { b.id = rid(); }); course.cards.splice(sel + 1, 0, copy); sel++; touch(); renderAll(); });
     twoStep(acts.querySelector('[data-a=del]'), 'Delete', () => { course.cards.splice(sel, 1); sel = Math.max(0, sel - 1); touch(); renderAll(); });
-    cs.appendChild(acts); ins.appendChild(cs);
-
-    const bs = section('Blocks');
-    if (!card.blocks.length) { const p = document.createElement('div'); p.className = 'hint'; p.style.marginBottom = '10px'; p.textContent = 'This card is empty. Add a block below.'; bs.appendChild(p); }
-    card.blocks.forEach((b, bi) => bs.appendChild(blockEditor(card, b, bi)));
-    const adds = document.createElement('div'); adds.className = 'adds';
-    Object.keys(LABEL).forEach((type) => {
-      const btn = document.createElement('button'); btn.type = 'button'; btn.innerHTML = `<b>${LABEL[type][0]}</b>${LABEL[type][1]}`;
-      btn.addEventListener('click', () => {
-        card.blocks.push(newBlock(type)); touch(); renderAll();
-        const all = $('#insp').querySelectorAll('.blk'); const last = all[all.length - 1];
-        if (last) { last.scrollIntoView({ block: 'nearest' }); const f = last.querySelector('input.in,textarea'); if (f) f.focus(); }
-      });
-      adds.appendChild(btn);
-    });
-    bs.appendChild(adds); ins.appendChild(bs);
-
-    ins.appendChild(variablesSection());
-
-    const ls = section('Lesson accent colour');
-    ls.appendChild(swatchRow(ACCENTS, course.accent, (col) => { course.accent = col; touch(); renderStage(); renderRail(); }));
-    const h = document.createElement('div'); h.className = 'hint'; h.textContent = 'Used for buttons, quiz highlights and the “next” button.'; ls.appendChild(h);
-    ins.appendChild(ls);
-    ins.scrollTop = scroll;
+    cs.appendChild(acts);
+    return cs;
   }
 
   function newBlock(type) {
@@ -737,7 +786,7 @@ async function showEditor(cid) {
     switch (type) {
       case 'heading': return { id, type, text: '' };
       case 'text': return { id, type, text: '' };
-      case 'image': return { id, type, asset: null, caption: '', fill: false };
+      case 'image': return { id, type, asset: null, caption: '' };
       case 'video': return { id, type, asset: null, caption: '' };
       case 'quiz': return { id, type, question: '', options: ['', ''], correct: 0, explain: '' };
       case 'link': return { id, type, label: 'Learn more', url: 'https://' };
@@ -762,12 +811,6 @@ async function showEditor(cid) {
       case 'video': {
         w.appendChild(mediaPicker(b));
         w.appendChild(field('Caption (optional)', input(b.caption, (v) => { b.caption = v; live(); })));
-        if (b.type === 'image') {
-          const l = document.createElement('label'); l.className = 'chk';
-          l.innerHTML = '<input type="checkbox"> Fill the whole card (other blocks sit on top)';
-          const cb = l.querySelector('input'); cb.checked = !!b.fill; cb.addEventListener('change', () => { b.fill = cb.checked; live(); });
-          w.appendChild(l);
-        }
         break;
       }
       case 'quiz': {
@@ -1005,7 +1048,7 @@ async function showEditor(cid) {
     btn.disabled = true; btn.textContent = 'Packing…';
     try {
       await flush();
-      const ids = [...new Set(course.cards.flatMap((c) => c.blocks).filter((b) => (b.type === 'image' || b.type === 'video' || b.type === 'audio') && b.asset).map((b) => b.asset))];
+      const ids = [...new Set([...course.cards.map((c) => c.image).filter(Boolean), ...course.cards.flatMap((c) => c.blocks).filter((b) => (b.type === 'image' || b.type === 'video' || b.type === 'audio') && b.asset).map((b) => b.asset)])];
       const M = {};
       for (const id of ids) {
         const r = await fetch(media(id)); if (!r.ok) throw new Error('media');
