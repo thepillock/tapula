@@ -382,6 +382,15 @@ async function showEditor(cid) {
   $('#sNext').addEventListener('click', () => { if (sel < course.cards.length - 1) { sel++; renderAll(); } });
   $('#share').addEventListener('click', openShare);
   $('#export').addEventListener('click', (e) => exportHtml(e.currentTarget));
+  // shrink the phone preview to fit short windows (never larger than real size)
+  const stageEl = $('.stage');
+  const fitPhone = () => {
+    const ph = $('#phone'), nav = $('.stage-nav'); if (!ph || !stageEl.isConnected) return;
+    const room = stageEl.clientHeight - 40 - (nav ? nav.offsetHeight + 24 : 0) - 20; // padding, nav + gaps, the phone's 10px frame
+    ph.style.zoom = String(Math.max(0.5, Math.min(1, room / 640)));
+  };
+  if (window.ResizeObserver) new ResizeObserver(fitPhone).observe(stageEl);
+  fitPhone();
 
   renderAll();
 

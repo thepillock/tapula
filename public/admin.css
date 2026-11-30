@@ -61,9 +61,11 @@ a{color:inherit}
 .cthumb .num{position:absolute;left:-2px;top:-2px;z-index:2;background:var(--ink);color:#fff;font-size:11px;font-weight:700;border-radius:10px 0 8px 0;padding:2px 7px}
 .cthumb.on .num{background:var(--accent)}
 .add-card{width:100px;justify-content:center;border-style:dashed}
-.stage{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:20px;overflow:auto;background:radial-gradient(circle at 50% 40%,#fbf9f5,#ece6dc)}
+.stage{display:flex;flex-direction:column;align-items:center;gap:14px;padding:20px;overflow:auto;background:radial-gradient(circle at 50% 40%,#fbf9f5,#ece6dc)}
 .phone{width:360px;height:640px;border-radius:30px;overflow:hidden;position:relative;box-shadow:0 0 0 10px #17161b,0 30px 70px rgba(0,0,0,.25);background:#17161b;flex:none}
-.stage-nav{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);font-weight:600;margin-top:10px}
+.stage-nav{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted);font-weight:600;margin-top:10px;margin-bottom:auto}
+/* centre vertically without pushing the top out of reach when the window is short */
+.stage>.phone{margin-top:auto}
 .insp{border-left:1px solid var(--line);background:#fff;overflow-y:auto;padding:4px 0 40px}
 .sec{padding:16px 18px;border-bottom:1px solid var(--line)}
 .sec>h4{margin:0 0 12px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
