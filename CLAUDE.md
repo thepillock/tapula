@@ -1,0 +1,159 @@
+# Tapula: handover notes
+
+A self-hosted, 7taps-style micro-learning app. Editors build lessons as a series of swipeable cards; learners open a public link and swipe through on their phone; editors see per-lesson stats.
+
+- **Repo:** `github.com/thepillock/Tapula`
+- **Images:** `ghcr.io/thepillock/tapula:latest` (live) and `ghcr.io/thepillock/tapula:test` (test)
+- **Runs on:** Docker on an Unraid server, behind Nginx Proxy Manager Plus (NPM+)
+
+This file sums up the work done so far in claude.ai chats, so a new Claude Code session can pick up where it left off.
+
+---
+
+## Working rules (please follow)
+
+1. **Never push straight to `main`.** Commit and push all changes to the `test` branch.
+2. **Release only when asked.** When the owner says "release", merge `test` into `main` and push.
+3. After a push, GitHub Actions builds the image (about a minute). The owner then clicks **Apply update** on the matching Unraid container and tests it there.
+4. Keep the server dependency-free (no npm packages) unless there's a strong reason and the owner agrees.
+5. Update this file and `README.md` when a decision or feature changes.
+
+---
+
+## History
+
+1. **Prototype ("Tapdeck")** was first built as a claude.ai artifact: card editor, swipe player, HTML export. It was dropped as the main route because on claude.ai, people who only view a page can't save anything back (so no anonymous stats), and learners must sign in to open a link. It's kept for reference only: https://claude.ai/artifact/R1YswdMwWNiVsbCKS2Ko8E
+2. **Tapula (self-hosted)** replaced it: Node server, SQLite, login-protected editor, public lesson links, anonymous viewer stats, Docker setup for Unraid.
+3. **Docker permission fix:** Unraid creates appdata folders as root, which caused an `EACCES` error on startup. The image now runs as `PUID:PGID` (default `99:100`, Unraid's nobody:users), and the entrypoint changes the data folder's owner to match when it starts.
+4. **Accounts:** one admin plus editor accounts.
+5. **Text-to-speech:** a Speech block backed by a self-hosted Kokoro-FastAPI container.
+6. **Bug fixes and player features:**
+   - Fixed: full-card images hid the text colour choice; quiz/poll panels blended into photo backgrounds; the delete-confirmation button overflowed.
+   - Added: quizzes/polls can require an answer before moving on; quizzes/polls can let learners change their answer; the progress bar can be clicked to jump to any card already reached.
+7. **Live/test split and CI:** added a `test` branch and a GitHub Actions workflow that builds and publishes images to GHCR on every push.
+
+---
+
+## Architecture
+
+- **Server:** a single Node.js server file (`server.js`), **Node >= 22.13**, **no npm dependencies**.
+- **Database:** Node's built-in SQLite (`node:sqlite`), file `DATA_DIR/tapula.db` (WAL mode).
+- **Uploads:** stored on disk in `DATA_DIR/uploads`. Uploaded files that no lesson uses are cleaned up a day after upload (on server start or when a lesson is deleted).
+- **Front end:** plain HTML/CSS/JS in `public/` (`admin.*` editor and stats, `player.*` swipe player, `login.html`, `message.html`).
+- **Other repo files:** `Dockerfile`, `docker-entrypoint.sh`, `docker-compose.yml`, `package.json`, `README.md`, `.github/workflows/docker.yml`.
+
+### Routes
+
+| Path | Who | What |
+|---|---|---|
+| `/admin` | editors | Library, editor, stats, accounts (sign-in required) |
+| `/l/<id>` | anyone | Swipe player for a **published** lesson (drafts return 404; `?preview` while signed in previews without tracking) |
+| `/media/<id>` | anyone | Uploaded images, video and audio (supports range requests) |
+| `/api/track` | player | Anonymous view, progress, quiz and listening events (rate-limited) |
+| `/healthz` | monitoring | Returns `ok` |
+
+### Configuration (environment variables)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `ADMIN_PASSWORD` | required on first run | Creates the admin account on first run |
+| `ADMIN_USERNAME` | `admin` | Admin username on first run |
+| `PUBLIC_URL` | derived from request | Base URL for share links and link previews |
+| `PORT` | `3000` | Listen port |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Database, uploads, session key |
+| `MAX_UPLOAD_MB` | `100` | Max size per uploaded file |
+| `TRUST_PROXY` | `true` | Trust `X-Forwarded-*` from the reverse proxy |
+| `TTS_URL` | | Base URL of the Kokoro-FastAPI server |
+| `TTS_MODEL` | `kokoro` | Model name sent to the TTS API |
+| `TTS_API_KEY` | | Optional bearer token for the TTS API |
+| `PUID` / `PGID` | `99` / `100` | User/group the container runs as |
+
+Checked against `server.js` on 2026-11-30.
+
+---
+
+## Accounts and security
+
+- One **admin** plus **editor** accounts. Passwords are stored as **scrypt** hashes; sessions are held on the server.
+- On first run, the admin is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+- New editors and reset accounts get a temporary password and **must change it on first sign-in**.
+- Editors can create, edit, publish and delete any lesson and see all stats. Only the admin manages accounts.
+- Forgotten password: `node server.js reset-password <user> <pw>` on the server.
+
+## Text-to-speech
+
+- Kokoro-FastAPI runs as a separate container (`ghcr.io/remsky/kokoro-fastapi-cpu`, port `8880`). The owner may switch to the GPU image later.
+- Tapula calls it at `TTS_URL` using the OpenAI-compatible API (`/audio/voices`, `/audio/speech`).
+- Audio is generated **once** and saved as lesson media, so learners never talk to Kokoro. Live and test containers share the same Kokoro instance.
+
+## Stats
+
+- Each browser gets an anonymous random ID in `localStorage`. Stats count browsers, not people.
+- Recorded: views, furthest card reached, completion, the first answer to each quiz, and the highest percentage of each recording played.
+
+---
+
+## Features
+
+**Editor**
+- Card blocks: heading, text, image (inline or full-bleed), video, speech, quiz, poll, button link.
+- Drag to reorder, autosave, Draft/Live toggle, untracked preview, standalone HTML export.
+- Shows who last edited each lesson.
+
+**Speech block**
+- Title, script (up to 5000 characters), voice (grouped by language, UK English first, default `bf_emma`), speed, sample playback, generate/regenerate.
+- Warns when the audio is out of date with the script. Can upload a recording instead.
+- Options: show transcript, play automatically.
+
+**Player**
+- Touch swipe, mouse drag and keyboard navigation. Phone mockup on landscape/desktop screens.
+- Resumes where the viewer left off. Open Graph tags for link previews.
+- Quiz/poll feedback appears in a pop-up sheet with Close and Continue buttons. Optional "must answer to continue" and "can change answer".
+- Clickable progress bar to jump to any card already reached.
+- Custom audio player with a seek bar; audio and video pause on swipe.
+
+**Stats page**
+- Viewers, visits, completion rate, average progress, per-card reach funnel, new viewers per day (last 30 days), listening per recording, quiz answer breakdowns, recent viewers.
+
+---
+
+## Deployment
+
+### CI
+
+`.github/workflows/docker.yml` builds on every push:
+
+| Branch | Image | Unraid container |
+|---|---|---|
+| `main` | `ghcr.io/thepillock/tapula:latest` | `tapula` (live) |
+| `test` | `ghcr.io/thepillock/tapula:test` | `tapula-test` |
+
+Each build is also tagged `<tag>-<sha>` for rollback.
+
+### Unraid
+
+- Live container `tapula`: port `3000`, `/data` → `/mnt/user/appdata/tapula`.
+- Test container `tapula-test`: its own host port (e.g. `3001`), its own data folder (`/mnt/user/appdata/tapula-test`) and its own `ADMIN_PASSWORD`.
+- NPM+ proxy host per container, SSL on, and `client_max_body_size 200m;` under Advanced so video uploads aren't cut off.
+- Updates: wait for the Actions build, then **Apply update** in Unraid.
+
+### Backups
+
+Copy the data folder. Because SQLite runs in WAL mode, stop the container first or use `sqlite3 tapula.db ".backup out.db"`.
+
+---
+
+## Known notes and limits
+
+- Video: MP4 (H.264/AAC) plays everywhere; WebM fails on older iPhones; MOV is reliable only in Safari.
+- Private windows or cleared storage show up as new viewers.
+- If the repo is private, the GHCR package must still be pullable by Unraid: either keep the package's visibility **Public** (GitHub → Packages → tapula → Package settings) or sign Unraid in to `ghcr.io` with a token that has `read:packages`.
+
+---
+
+## Ideas not yet built
+
+- QR code on the share dialog
+- Per-editor lesson ownership/permissions; more than one admin
+- Lesson collections / courses made of several lessons
+- Exporting stats as CSV
