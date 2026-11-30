@@ -255,3 +255,8 @@ select.in{appearance:auto;padding:7px 8px}
 .itab-n{font-size:11px;background:#f1ece4;color:#5b554d;border-radius:8px;padding:0 6px;line-height:16px}
 .itab-flags{font-size:10px;background:#6b5cff;color:#fff;border-radius:8px;padding:0 5px;line-height:16px}
 .linkbtn{border:0;background:none;padding:0;font:inherit;color:#6b5cff;text-decoration:underline;cursor:pointer}
+.expr-row select.in.cmp{flex:0 0 78px}
+.ans-acts{margin-top:8px;padding:6px 0 2px;border-top:1px solid #f1ece4}
+.ans-acts:first-of-type{border-top:0}
+.ans-t{font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ans-acts .btn.sm{margin-top:6px}

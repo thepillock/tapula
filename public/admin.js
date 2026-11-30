@@ -473,8 +473,9 @@ async function showEditor(cid) {
   function refsTo(id) {
     const out = [];
     eachItem((b) => {
-      if (b.show && Array.isArray(b.show.rules)) b.show.rules.forEach((r) => { if (r.v === id) out.push(r); });
+      if (b.show && Array.isArray(b.show.rules)) b.show.rules.forEach((r) => { if (r.v === id || r.vs === id) out.push(r); });
       if (Array.isArray(b.actions)) b.actions.forEach((a) => { if (a.v === id) out.push(a); });
+      if (Array.isArray(b.optActions)) b.optActions.forEach((list) => (list || []).forEach((a) => { if (a && a.v === id) out.push(a); }));
     });
     return out;
   }
@@ -509,7 +510,14 @@ async function showEditor(cid) {
     }, 'Variable'));
     if (d) {
       r.appendChild(select(table[d.type], item.op, (op) => { item.op = op; redraw(); }, 'Operation'));
-      if (!NOVAL.has(item.op)) {
+      const others = table === OPS && d.type !== 'boolean' ? course.variables.filter((v) => v.id !== d.id && v.type === d.type) : [];
+      if (item.vs && !others.some((v) => v.id === item.vs)) delete item.vs; // that variable is gone or a different type now
+      if (others.length && !NOVAL.has(item.op)) {
+        const cmp = select([['', 'value'], ...others.map((v) => [v.id, v.name || '(no name)'])], item.vs || '', (id) => { if (id) item.vs = id; else delete item.vs; redraw(); }, 'Compare to');
+        cmp.classList.add('cmp'); cmp.title = 'Compare to a value you type, or to another variable';
+        r.appendChild(cmp);
+      }
+      if (!NOVAL.has(item.op) && !item.vs) {
         const inp = input(item.value == null ? '' : String(item.value), (v) => { item.value = v; touch(); }, d.type === 'number' ? '0' : 'value');
         if (d.type === 'number') { inp.type = 'number'; inp.step = 'any'; }
         inp.setAttribute('aria-label', 'Value');
@@ -519,6 +527,32 @@ async function showEditor(cid) {
     const x = document.createElement('button'); x.type = 'button'; x.className = 'ib'; x.textContent = '×'; x.title = 'Remove';
     x.addEventListener('click', onRemove); r.appendChild(x);
     return r;
+  }
+  // quiz/poll: each answer can change variables (b.optActions[i] lines up with b.options[i])
+  function answerActions(b) {
+    const box = document.createElement('details'); box.className = 'cond';
+    if (!Array.isArray(b.optActions)) b.optActions = [];
+    while (b.optActions.length < b.options.length) b.optActions.push([]);
+    b.optActions.length = b.options.length;
+    const n = b.optActions.reduce((t, l) => t + ((l || []).length), 0);
+    box.open = n > 0;
+    const sum = document.createElement('summary'); sum.textContent = n ? `Answers change variables (${n})` : 'Answers change variables…';
+    box.appendChild(sum);
+    if (!course.variables.length) { box.appendChild(noVarsHint()); return box; }
+    b.options.forEach((o, oi) => {
+      const list = b.optActions[oi] || (b.optActions[oi] = []);
+      const g = document.createElement('div'); g.className = 'ans-acts';
+      const t = document.createElement('div'); t.className = 'ans-t'; t.textContent = `Answer ${oi + 1}` + (o ? `: ${o}` : ''); g.appendChild(t);
+      list.forEach((a, ai) => g.appendChild(exprRow(a, ACTS, () => { list.splice(ai, 1); redraw(); })));
+      const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Action';
+      add.disabled = list.length >= 10;
+      add.addEventListener('click', () => { list.push({ v: '', op: '', value: '' }); redraw(); });
+      g.appendChild(add); box.appendChild(g);
+    });
+    const h = document.createElement('div'); h.className = 'hint';
+    h.textContent = b.allowChange ? 'Runs when the learner answers. If they change their answer, the old answer’s add/subtract is undone first.' : 'Runs once, when the learner answers.';
+    box.appendChild(h);
+    return box;
   }
   function noVarsHint() {
     const p = document.createElement('div'); p.className = 'hint';
@@ -649,8 +683,9 @@ async function showEditor(cid) {
       twoStep(del, '×', () => {
         course.variables.splice(vi, 1);
         eachItem((b) => {
-          if (b.show && Array.isArray(b.show.rules)) { b.show.rules = b.show.rules.filter((r) => r.v !== v.id); if (!b.show.rules.length) delete b.show; }
+          if (b.show && Array.isArray(b.show.rules)) { b.show.rules = b.show.rules.filter((r) => r.v !== v.id && r.vs !== v.id); if (!b.show.rules.length) delete b.show; }
           if (Array.isArray(b.actions)) b.actions = b.actions.filter((a) => a.v !== v.id);
+          if (Array.isArray(b.optActions)) b.optActions = b.optActions.map((list) => (list || []).filter((a) => a && a.v !== v.id));
         });
         redraw();
       });
@@ -823,12 +858,12 @@ async function showEditor(cid) {
           rad.addEventListener('change', () => { b.correct = oi; live(); });
           const inp = input(o, (v) => { b.options[oi] = v; live(); }, 'Answer ' + (oi + 1));
           const x = document.createElement('button'); x.type = 'button'; x.className = 'ib'; x.textContent = '×'; x.title = 'Remove answer'; x.disabled = b.options.length <= 2;
-          x.addEventListener('click', () => { b.options.splice(oi, 1); if (b.correct === oi) b.correct = 0; else if (b.correct > oi) b.correct--; touch(); renderAll(); });
+          x.addEventListener('click', () => { b.options.splice(oi, 1); if (Array.isArray(b.optActions)) b.optActions.splice(oi, 1); if (b.correct === oi) b.correct = 0; else if (b.correct > oi) b.correct--; touch(); renderAll(); });
           r.append(rad, inp, x); ol.appendChild(r);
         });
         const row = document.createElement('div'); row.className = 'row'; row.style.marginTop = '8px';
         const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Answer'; add.disabled = b.options.length >= 6;
-        add.addEventListener('click', () => { b.options.push(''); touch(); renderAll(); });
+        add.addEventListener('click', () => { b.options.push(''); if (Array.isArray(b.optActions)) b.optActions.push([]); touch(); renderAll(); });
         const none = document.createElement('label'); none.className = 'chk'; none.style.marginTop = '0';
         none.innerHTML = '<input type="checkbox"> Poll (no right answer)';
         const nc = none.querySelector('input'); nc.checked = b.correct === -1;
@@ -839,6 +874,7 @@ async function showEditor(cid) {
         opts2.innerHTML = '<label class="chk"><input type="checkbox" data-o="required"> Must answer before moving on</label><label class="chk"><input type="checkbox" data-o="allowChange"> Learner can change their answer <span class="muted">(quizzes: try again until right)</span></label>';
         opts2.querySelectorAll('input').forEach((cb) => { const k = cb.dataset.o; cb.checked = !!b[k]; cb.addEventListener('change', () => { b[k] = cb.checked || undefined; live(); }); });
         w.appendChild(opts2);
+        w.appendChild(answerActions(b));
         w.appendChild(field('Feedback after answering (optional)', textarea(b.explain, (v) => { b.explain = v; live(); }, 'Explain the answer…')));
         break;
       }

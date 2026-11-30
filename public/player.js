@@ -30,7 +30,7 @@ function Vars(defs,saved,mode){ // mode: falsy = live, 'edit' = show all + badge
     return s.replace(VAR_RE,function(m,n){var d=byName[n.toLowerCase()];return d?show(vals[d.id]):m;});
   }
   function rule(r){
-    var d=byId[r.v],a=vals[r.v],b=r.value;
+    var d=byId[r.v],a=vals[r.v],b=r.vs?vals[r.vs]:r.value; // compare to another variable, or a typed value
     if(d.type==='number'){b=Number(b);if(!isFinite(b))b=0;
       switch(r.op){case 'ne':return a!==b;case 'lt':return a<b;case 'le':return a<=b;case 'gt':return a>b;case 'ge':return a>=b;default:return a===b;}}
     if(d.type==='boolean')return r.op==='false'?!a:!!a;
@@ -39,7 +39,7 @@ function Vars(defs,saved,mode){ // mode: falsy = live, 'edit' = show all + badge
   }
   function test(sh){
     if(editing||!sh||!Array.isArray(sh.rules))return true;
-    var rs=sh.rules.filter(function(r){return r&&byId[r.v];});
+    var rs=sh.rules.filter(function(r){return r&&byId[r.v]&&(!r.vs||byId[r.vs]);});
     if(!rs.length)return true;
     return sh.match==='any'?rs.some(rule):rs.every(rule);
   }
@@ -51,6 +51,16 @@ function Vars(defs,saved,mode){ // mode: falsy = live, 'edit' = show all + badge
       else if(d.type==='boolean')vals[d.id]=a.op==='toggle'?!vals[d.id]:a.op==='true';
       else vals[d.id]=interp(a.value).slice(0,500);
     });
+  }
+  // reverse what apply() did: add<->subtract, toggle again (set/true/false can't be undone)
+  function undo(acts){
+    apply((Array.isArray(acts)?acts:[]).map(function(a){
+      if(!a)return null;
+      if(a.op==='add')return {v:a.v,op:'sub',value:a.value};
+      if(a.op==='sub')return {v:a.v,op:'add',value:a.value};
+      if(a.op==='toggle')return a;
+      return null;
+    }).filter(Boolean));
   }
   // set an element's content from a template, and keep it updated if it uses variables
   function fill(el,src,f,prefix){
@@ -68,7 +78,7 @@ function Vars(defs,saved,mode){ // mode: falsy = live, 'edit' = show all + badge
   function paintCond(it){var on=test(it.show);it.el.hidden=!on;it.also.forEach(function(x){x.hidden=!on;});}
   function refresh(){items.forEach(function(it){if(it.fn)it.fn();else paintCond(it);});}
   function values(){var o={};Object.keys(vals).forEach(function(k){o[k]=vals[k];});return o;}
-  return {interp:interp,test:test,apply:apply,fill:fill,cond:cond,refresh:refresh,reset:reset,values:values};
+  return {interp:interp,test:test,apply:apply,undo:undo,fill:fill,cond:cond,refresh:refresh,reset:reset,values:values};
 }
 
 function block(b,media,opt){
@@ -104,7 +114,9 @@ function block(b,media,opt){
       if(b.required)w.appendChild(h('div','tp-req','Answer to continue'));
       var hasAns=typeof b.correct==='number'&&b.correct>=0&&b.correct<opts.length;
       function mark(k,silent){
+        var prev=answered?current:-1;
         answered=true;current=k;
+        if(!silent&&opt.onChoice)opt.onChoice(b,prev,k); // answer actions (restored answers don't re-run them)
         w.classList.add('answered');w.classList.toggle('changeable',change);
         btns.forEach(function(x){x.classList.remove('right','wrong','picked');});
         var result;
@@ -135,6 +147,11 @@ function block(b,media,opt){
         btns.push(btn);w.appendChild(btn);
       });
       w.appendChild(fb);
+      // quizzes whose answers change variables are un-answered when the learner starts again
+      if(Array.isArray(b.optActions)&&b.optActions.some(function(x){return Array.isArray(x)&&x.length;})){
+        w.setAttribute('data-scored','1');w.setAttribute('data-bid',b.id||'');
+        w._unanswer=function(){answered=false;current=-1;w.classList.remove('answered','changeable');btns.forEach(function(x){x.classList.remove('right','wrong','picked');});fb.classList.remove('show');fb.innerHTML='';};
+      }
       if(opt.answers&&b.id&&typeof opt.answers[b.id]==='number'&&opt.answers[b.id]<opts.length)mark(opt.answers[b.id],true);
       return w;
     }
@@ -229,7 +246,14 @@ function play(root,course,opt){
     var n=g==='next'?nextVis(i):g==='end'?N-1:(idx[g]!=null?idx[g]:-1);
     if(n>=0&&n!==i)go(n,'button'); // an explicit jump may land on a hidden card
   }
-  var els=cards.map(function(c){return renderCard(c,{media:opt.media,accent:accent,vx:vx,onAction:onAction,answers:answers,onAnswer:function(id,k){answers[id]=k;if(opt.onAnswer)opt.onAnswer(id,k);},onListen:opt.onListen});});
+  // quiz/poll answer actions: undo the previous answer's amounts, then apply the new answer's
+  function onChoice(b,prev,k){
+    var oa=Array.isArray(b.optActions)?b.optActions:[];
+    if(!oa.some(function(x){return Array.isArray(x)&&x.length;}))return;
+    if(prev>=0&&prev!==k)vx.undo(oa[prev]);
+    vx.apply(oa[k]);varsChanged();
+  }
+  var els=cards.map(function(c){return renderCard(c,{media:opt.media,accent:accent,vx:vx,onAction:onAction,onChoice:onChoice,answers:answers,onAnswer:function(id,k){answers[id]=k;if(opt.onAnswer)opt.onAnswer(id,k);},onListen:opt.onListen});});
   var end=h('div','tp-card tp-dark tp-end');end.style.background='#16151a';
   end.innerHTML='<div class="tp-scroll"><div class="tp-inner"><div class="tp-done">✓</div><h2 class="tp-h">You’re done</h2><div class="tp-t">'+esc(course.title||'')+'</div><button type="button" class="tp-again">Start again</button></div></div>';
   els.push(end);
@@ -350,7 +374,11 @@ function play(root,course,opt){
   prev.addEventListener('click',back);
   next.addEventListener('click',function(){go(nextVis(i));});
   // back to the first card with starting values and an empty route
-  function reset(){vx.reset();path=[];vx.refresh();go(ruleOK(0)?0:nextVis(0),'reset');if(opt.onVars)opt.onVars(vx.values());}
+  function reset(){
+    var cleared=[];
+    track.querySelectorAll('.tp-quiz[data-scored]').forEach(function(q){q._unanswer();var id=q.getAttribute('data-bid');if(id){delete answers[id];cleared.push(id);}});
+    if(cleared.length&&opt.onUnanswer)opt.onUnanswer(cleared);
+    vx.reset();path=[];vx.refresh();go(ruleOK(0)?0:nextVis(0),'reset');if(opt.onVars)opt.onVars(vx.values());}
   end.querySelector('.tp-again').addEventListener('click',reset);
 
   /* ---- drag / swipe: touch events for fingers, pointer events for mouse & pen ---- */

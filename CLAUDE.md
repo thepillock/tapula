@@ -35,6 +35,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
 9. **Branching:** button actions can go to any card (replacing the old "go to next card" checkbox). Back retraces the learner's route, and stats count cards actually seen.
 10. **Card rules and locks:** cards can have display rules (hidden cards are skipped) and a "No swiping forward" option so learners must use a button.
 11. **Editor tabs:** the settings panel was split into Blocks / Card / Lesson tabs, and background images moved from a "fill" image block to the card's own settings.
+12. **Scoring:** rules can compare two variables, and quiz/poll answers can change variables (for result cards picked by the totals).
 
 ---
 
@@ -118,6 +119,9 @@ Checked against `server.js` on 2026-11-30.
   - `variables: [{ id, name, type: 'text'|'number'|'boolean', initial }]` (cleaned by `sanitizeVariables` in `server.js`).
   - Any block may have `show: { match: 'all'|'any', rules: [{ v: <variable id>, op, value }] }`.
   - Button block: `{ type: 'button', label, actions: [...] }`. Each action is a variable change `{ v, op, value }` or a jump `{ go: 'next' | 'end' | <card id> }`. At most one jump; changes run first. The old `next: true` is migrated to `{ go: 'next' }` by the editor and still honoured by the player.
+- A rule may have `vs: <variable id>` to compare against another variable (same type) instead of `value`.
+- Quiz/poll blocks may have `optActions: [[{ v, op, value }], ...]`, lined up with `options`. They run when the learner answers. Changing an answer (allowChange) first reverses the previous answer's add/subtract/toggle. Restored answers don't re-run them.
+  - "Start again" / "Start over" un-answer these quizzes (and clear their saved answers), so the score can be rebuilt. Quizzes without answer actions keep their answers as before.
 - Rule ops: number `eq ne lt le gt ge`; text `is not has empty filled` (case-insensitive); boolean `true false`. Action ops: number `set add sub`; text `set`; boolean `true false toggle`.
 - `${name}` works in headings, text, captions, quiz text, button/link labels and speech titles/transcripts (not in generated audio). Unknown names are left as typed; values are escaped.
 - The engine is `Vars()` in `player.js`. It updates text and shows/hides blocks in place (no card rebuild). Hidden "must answer" quizzes don't block.
