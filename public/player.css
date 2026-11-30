@@ -20,7 +20,7 @@
 .tp-clip{position:absolute;inset:0;overflow:hidden}
 .tp-track{display:flex;height:100%;touch-action:pan-y;will-change:transform}
 .tp-scroll{touch-action:pan-y}
-.tp-card{position:relative;flex:0 0 100%;width:100%;height:100%;overflow:hidden;color:#17161b;box-sizing:border-box}
+.tp-card{position:relative;flex:0 0 100%;width:100%;height:100%;overflow:hidden;color:#17161b;text-align:left;box-sizing:border-box}
 .tp-card *{box-sizing:border-box}
 .tp-card.tp-dark{color:#fff}
 .tp-bg{position:absolute;inset:0;background-size:cover;background-position:center}
