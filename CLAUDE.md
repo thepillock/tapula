@@ -2,7 +2,7 @@
 
 A self-hosted, 7taps-style micro-learning app. Editors build lessons as a series of swipeable cards; learners open a public link and swipe through on their phone; editors see per-lesson stats.
 
-- **Repo:** `github.com/thepillock/Tapula`
+- **Repo:** `github.com/thepillock/tapula`
 - **Images:** `ghcr.io/thepillock/tapula:latest` (live) and `ghcr.io/thepillock/tapula:test` (test)
 - **Runs on:** Docker on an Unraid server, behind Nginx Proxy Manager Plus (NPM+)
 
