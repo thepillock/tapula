@@ -74,7 +74,7 @@ a{color:inherit}
 .sw.on{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--ink)}
 .colorin{width:28px;height:28px;border:0;padding:0;background:none;cursor:pointer;border-radius:50%;overflow:hidden}
 .colorin::-webkit-color-swatch-wrapper{padding:0}.colorin::-webkit-color-swatch{border:1px dashed #aaa;border-radius:50%}
-.card-acts{margin-top:12px}
+.card-acts{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .blk{border:1px solid var(--line);border-radius:12px;padding:10px 12px 12px;margin-bottom:10px;background:#fcfbf9}
 .blk-h{display:flex;align-items:center;gap:2px;margin-bottom:8px}
 .blk-t{font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;display:flex;align-items:center;gap:6px}
