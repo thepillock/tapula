@@ -8,10 +8,23 @@ const rid = () => Array.from(crypto.getRandomValues(new Uint8Array(10)), (b) => 
 const ID_RE = /^[a-z0-9]{4,40}$/;
 const SWATCHES = ['#ffffff', '#fff4e6', '#f3efe7', '#e6f0ff', '#e5f6ec', '#ffe6ec', '#17161b', '#1f2a4d', '#24453a', '#ff5a36'];
 const ACCENTS = ['#ff5a36', '#6c4cf0', '#0f9d8a', '#2f6fed', '#e0457b', '#e89a00', '#17161b'];
-const LABEL = { heading: ['H', 'Heading'], text: ['¶', 'Text'], image: ['▣', 'Image'], video: ['▶', 'Video'], audio: ['♪', 'Speech'], quiz: ['?', 'Quiz'], link: ['↗', 'Button link'] };
+const LABEL = { heading: ['H', 'Heading'], text: ['¶', 'Text'], image: ['▣', 'Image'], video: ['▶', 'Video'], audio: ['♪', 'Speech'], quiz: ['?', 'Quiz'], link: ['↗', 'Button link'], button: ['●', 'Button'] };
 const AUD_TYPES = ['audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/aac', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'];
 const SPEEDS = [[0.8, 'Slow'], [0.9, 'Relaxed'], [1, 'Normal'], [1.1, 'Brisk'], [1.25, 'Fast']];
 let voicesP = null;
+/* lesson variables: comparisons (rules) and changes (button actions) per type */
+const OPS = {
+  number: [['eq', '='], ['ne', '≠'], ['lt', '<'], ['le', '≤'], ['gt', '>'], ['ge', '≥']],
+  text: [['is', 'is'], ['not', 'is not'], ['has', 'contains'], ['empty', 'is empty'], ['filled', 'is not empty']],
+  boolean: [['true', 'is true'], ['false', 'is false']],
+};
+const ACTS = {
+  number: [['set', 'set to'], ['add', 'add'], ['sub', 'subtract']],
+  text: [['set', 'set to']],
+  boolean: [['true', 'set to true'], ['false', 'set to false'], ['toggle', 'switch (toggle)']],
+};
+const NOVAL = new Set(['empty', 'filled', 'true', 'false', 'toggle']);
+const TYPES = [['number', 'Number'], ['text', 'Text'], ['boolean', 'True/false']];
 function getVoices(refresh) {
   if (!voicesP || refresh) voicesP = api('GET', '/api/tts/voices' + (refresh ? '?refresh' : '')).catch((e) => ({ enabled: false, error: e.message }));
   return voicesP;
@@ -74,12 +87,12 @@ function ago(t) {
   if (s < 86400 * 7) return Math.floor(s / 86400) + ' d ago';
   return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 }
-function thumb(card, accent, w) {
+function thumb(card, accent, w, variables) {
   const box = document.createElement('div'); box.className = 'thumb';
   box.style.width = w + 'px'; box.style.height = Math.round(w * 16 / 9) + 'px';
   const inner = document.createElement('div'); inner.className = 'thumb-inner';
   inner.style.transform = `scale(${w / 360})`;
-  if (card) inner.appendChild(TapPlayer.renderCard(card, { media, accent }));
+  if (card) inner.appendChild(TapPlayer.renderCard(card, { media, accent, variables }));
   box.appendChild(inner); return box;
 }
 function twoStep(btn, label, fn) {
@@ -266,7 +279,7 @@ async function showHome() {
       <div class="stats-line"><span><b>${c.viewers}</b> viewer${c.viewers === 1 ? '' : 's'}</span><span><b>${rate}%</b> completed</span></div></div>
       <div class="acts"><a class="btn" href="#edit-${c.id}">Edit</a><a class="btn ghost" href="#stats-${c.id}">Stats</a><span class="sp"></span><button class="btn ghost" data-a="dup" title="Duplicate">⧉</button><button class="btn ghost danger" data-a="del">Delete</button></div>`;
     el.querySelector('h3').textContent = c.title || 'Untitled lesson';
-    el.querySelector('.cover').appendChild(thumb(c.firstCard, c.accent, 120));
+    el.querySelector('.cover').appendChild(thumb(c.firstCard, c.accent, 120, c.variables));
     el.querySelector('[data-a=dup]').addEventListener('click', async () => { try { const r = await api('POST', `/api/courses/${c.id}/duplicate`); location.hash = 'edit-' + r.id; } catch (e) { alertMsg(e.message); } });
     twoStep(el.querySelector('[data-a=del]'), 'Delete', async () => { try { await api('DELETE', '/api/courses/' + c.id); el.remove(); } catch (e) { alertMsg(e.message); } });
     box.appendChild(el);
@@ -316,7 +329,7 @@ async function showEditor(cid) {
     if (saving) { timer = setTimeout(flush, 300); return; }
     saving = true; dirty = false;
     try {
-      await api('PUT', '/api/courses/' + cid, { title: course.title, accent: course.accent, cards: course.cards });
+      await api('PUT', '/api/courses/' + cid, { title: course.title, accent: course.accent, cards: course.cards, variables: course.variables });
       if (!dirty && alive) setStatus('Saved', 'ok');
     } catch (e) {
       dirty = true;
@@ -341,6 +354,7 @@ async function showEditor(cid) {
     });
     if (!course.cards.length) course.cards.push({ id: rid(), bg: '#ffffff', blocks: [] });
     if (!course.accent) course.accent = '#ff5a36';
+    if (!Array.isArray(course.variables)) course.variables = [];
     sel = Math.min(sel, course.cards.length - 1);
   }
 
@@ -373,7 +387,7 @@ async function showEditor(cid) {
     course.cards.forEach((c, k) => {
       const it = document.createElement('button'); it.type = 'button'; it.className = 'cthumb' + (k === sel ? ' on' : ''); it.draggable = true;
       it.setAttribute('aria-label', 'Card ' + (k + 1));
-      it.innerHTML = `<span class="num">${k + 1}</span>`; it.appendChild(thumb(c, course.accent, 96));
+      it.innerHTML = `<span class="num">${k + 1}</span>`; it.appendChild(thumb(c, course.accent, 96, course.variables));
       it.addEventListener('click', () => { sel = k; renderAll(); });
       it.addEventListener('dragstart', (e) => { dragFrom = k; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(k)); } catch (_) {} });
       it.addEventListener('dragover', (e) => { if (dragFrom === null) return; e.preventDefault(); it.classList.add('drop'); });
@@ -388,7 +402,7 @@ async function showEditor(cid) {
     cancelAnimationFrame(thumbRaf);
     thumbRaf = requestAnimationFrame(() => {
       const it = $('#cards') && $('#cards').children[sel]; if (!it) return;
-      const old = it.querySelector('.thumb'); if (old) old.replaceWith(thumb(course.cards[sel], course.accent, 96));
+      const old = it.querySelector('.thumb'); if (old) old.replaceWith(thumb(course.cards[sel], course.accent, 96, course.variables));
     });
   }
 
@@ -396,7 +410,7 @@ async function showEditor(cid) {
   function renderStage() {
     const ph = $('#phone'); ph.innerHTML = '';
     const c = course.cards[sel];
-    if (c) ph.appendChild(TapPlayer.renderCard(c, { media, accent: course.accent, editing: true }));
+    if (c) ph.appendChild(TapPlayer.renderCard(c, { media, accent: course.accent, variables: course.variables, editing: true }));
     $('#sIdx').textContent = `Card ${sel + 1} of ${course.cards.length}`;
   }
   const live = () => { touch(); renderStage(); updateThumb(); };
@@ -412,6 +426,174 @@ async function showEditor(cid) {
     const ci = document.createElement('input'); ci.type = 'color'; ci.className = 'colorin'; ci.value = /^#[0-9a-f]{6}$/i.test(current || '') ? current : '#ffffff'; ci.title = 'Custom colour';
     ci.addEventListener('input', () => { on(ci.value); row.querySelectorAll('.sw').forEach((x) => x.classList.remove('on')); });
     row.appendChild(ci); return row;
+  }
+
+  /* ---- lesson variables ---- */
+  function varById(id) { return course.variables.find((v) => v.id === id); }
+  function redraw() { touch(); renderAll(); }
+  function select(options, value, on, label) {
+    const s = document.createElement('select'); s.className = 'in';
+    if (label) s.setAttribute('aria-label', label);
+    options.forEach(([v, l]) => { const o = document.createElement('option'); o.value = v; o.textContent = l; s.appendChild(o); });
+    s.value = value; s.addEventListener('change', () => on(s.value)); return s;
+  }
+  function eachBlock(fn) { course.cards.forEach((c) => c.blocks.forEach(fn)); }
+  // every rule or action that points at a variable
+  function refsTo(id) {
+    const out = [];
+    eachBlock((b) => {
+      if (b.show && Array.isArray(b.show.rules)) b.show.rules.forEach((r) => { if (r.v === id) out.push(r); });
+      if (Array.isArray(b.actions)) b.actions.forEach((a) => { if (a.v === id) out.push(a); });
+    });
+    return out;
+  }
+  // rename ${old} to ${new} in every piece of lesson text
+  function renameRefs(oldName, newName) {
+    const re = new RegExp('\\$\\{\\s*' + oldName + '\\s*\\}', 'gi');
+    let n = 0;
+    const walk = (o) => {
+      for (const k of Object.keys(o)) {
+        if (typeof o[k] === 'string') o[k] = o[k].replace(re, () => { n++; return '${' + newName + '}'; });
+        else if (o[k] && typeof o[k] === 'object') walk(o[k]);
+      }
+    };
+    eachBlock(walk);
+    return n;
+  }
+  function nameProblem(v) {
+    if (!v.name) return 'Give this variable a name.';
+    if (course.variables.some((o) => o !== v && o.name.toLowerCase() === v.name.toLowerCase())) return 'Another variable already has this name.';
+    return '';
+  }
+  // one rule ("score ≥ 5") or one action ("score add 1")
+  function exprRow(item, table, onRemove) {
+    const r = document.createElement('div'); r.className = 'expr-row';
+    const d = varById(item.v);
+    if (d && !table[d.type].some(([k]) => k === item.op)) item.op = table[d.type][0][0];
+    r.appendChild(select([['', 'Choose variable…'], ...course.variables.map((v) => [v.id, v.name || '(no name)'])], d ? item.v : '', (id) => {
+      item.v = id; const nd = varById(id);
+      item.op = nd ? table[nd.type][0][0] : '';
+      item.value = nd && nd.type === 'number' ? (table === ACTS ? '1' : '0') : '';
+      redraw();
+    }, 'Variable'));
+    if (d) {
+      r.appendChild(select(table[d.type], item.op, (op) => { item.op = op; redraw(); }, 'Operation'));
+      if (!NOVAL.has(item.op)) {
+        const inp = input(item.value == null ? '' : String(item.value), (v) => { item.value = v; touch(); }, d.type === 'number' ? '0' : 'value');
+        if (d.type === 'number') { inp.type = 'number'; inp.step = 'any'; }
+        inp.setAttribute('aria-label', 'Value');
+        r.appendChild(inp);
+      }
+    }
+    const x = document.createElement('button'); x.type = 'button'; x.className = 'ib'; x.textContent = '×'; x.title = 'Remove';
+    x.addEventListener('click', onRemove); r.appendChild(x);
+    return r;
+  }
+  function noVarsHint() {
+    const p = document.createElement('div'); p.className = 'hint';
+    p.textContent = 'Add a variable under “Lesson variables” (below the blocks) first.';
+    return p;
+  }
+  function condEditor(b) {
+    const box = document.createElement('details'); box.className = 'cond';
+    const rules = (b.show && Array.isArray(b.show.rules)) ? b.show.rules : [];
+    box.open = rules.length > 0;
+    const sum = document.createElement('summary');
+    sum.textContent = rules.length ? `Shown only if… (${rules.length} rule${rules.length > 1 ? 's' : ''})` : 'Show only if…';
+    box.appendChild(sum);
+    if (!course.variables.length) { box.appendChild(noVarsHint()); return box; }
+    if (rules.length > 1) {
+      const m = document.createElement('div'); m.className = 'row cond-match';
+      m.append('Show when ', select([['all', 'all'], ['any', 'any']], b.show.match === 'any' ? 'any' : 'all', (v) => { b.show.match = v; touch(); }, 'Match'), ' of these match:');
+      box.appendChild(m);
+    }
+    rules.forEach((rl, ri) => box.appendChild(exprRow(rl, OPS, () => { rules.splice(ri, 1); if (!rules.length) delete b.show; redraw(); })));
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Rule';
+    add.addEventListener('click', () => { if (!b.show) b.show = { match: 'all', rules: [] }; b.show.rules.push({ v: '', op: '', value: '' }); redraw(); });
+    box.appendChild(add);
+    return box;
+  }
+  function buttonEditor(b) {
+    const box = document.createElement('div');
+    box.appendChild(field('Button label', input(b.label, (v) => { b.label = v; live(); }, 'Continue')));
+    if (!Array.isArray(b.actions)) b.actions = [];
+    const fl = document.createElement('div'); fl.className = 'fld'; fl.innerHTML = '<span>When clicked</span>';
+    if (!course.variables.length) fl.appendChild(noVarsHint());
+    else b.actions.forEach((a, ai) => fl.appendChild(exprRow(a, ACTS, () => { b.actions.splice(ai, 1); redraw(); })));
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Action'; add.style.marginTop = '6px';
+    add.disabled = !course.variables.length || b.actions.length >= 10;
+    add.addEventListener('click', () => { b.actions.push({ v: '', op: '', value: '' }); redraw(); });
+    fl.appendChild(add); box.appendChild(fl);
+    const nx = document.createElement('label'); nx.className = 'chk';
+    nx.innerHTML = '<input type="checkbox"> Then go to the next card';
+    const nc = nx.querySelector('input'); nc.checked = !!b.next;
+    nc.addEventListener('change', () => { b.next = nc.checked || undefined; touch(); });
+    box.appendChild(nx);
+    return box;
+  }
+  function variablesSection() {
+    const vs = section('Lesson variables');
+    const intro = document.createElement('div'); intro.className = 'hint'; intro.style.margin = '0 0 8px';
+    intro.innerHTML = 'Show a value in any text with <code>${name}</code>. Buttons change values, and any block can be shown only when its rules match.';
+    vs.appendChild(intro);
+    course.variables.forEach((v, vi) => {
+      const row = document.createElement('div'); row.className = 'var-row';
+      const nm = input(v.name, () => {}, 'name');
+      nm.setAttribute('aria-label', 'Variable name'); nm.maxLength = 40;
+      const warn = document.createElement('div'); warn.className = 'warn';
+      let committed = v.name;
+      nm.addEventListener('input', () => {
+        const clean = nm.value.replace(/[^A-Za-z0-9_]/g, '');
+        if (clean !== nm.value) nm.value = clean;
+        v.name = clean; warn.textContent = nameProblem(v); live();
+      });
+      nm.addEventListener('change', () => {
+        if (committed && v.name && committed.toLowerCase() !== v.name.toLowerCase() && !nameProblem(v)) {
+          const n = renameRefs(committed, v.name);
+          if (n) { touch(); renderAll(); setStatus(`Updated ${n} use${n > 1 ? 's' : ''} of \${${committed}}`, 'ok'); }
+        }
+        committed = v.name;
+      });
+      const ty = select(TYPES, v.type, (t) => {
+        v.type = t;
+        v.initial = t === 'number' ? (Number(v.initial) || 0) : t === 'boolean' ? false : String(v.initial ?? '');
+        redraw();
+      }, 'Type');
+      let init;
+      if (v.type === 'boolean') init = select([['false', 'false'], ['true', 'true']], v.initial ? 'true' : 'false', (x) => { v.initial = x === 'true'; live(); }, 'Starting value');
+      else {
+        init = input(String(v.initial ?? ''), (x) => { v.initial = v.type === 'number' ? (x === '' ? 0 : Number(x)) : x; live(); }, v.type === 'number' ? '0' : 'starting text');
+        if (v.type === 'number') { init.type = 'number'; init.step = 'any'; }
+        init.setAttribute('aria-label', 'Starting value');
+      }
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'ib'; del.textContent = '×';
+      const uses = refsTo(v.id).length;
+      del.title = uses ? `Remove (also removes the ${uses} rule${uses > 1 ? 's' : ''}/action${uses > 1 ? 's' : ''} that use it)` : 'Remove';
+      twoStep(del, '×', () => {
+        course.variables.splice(vi, 1);
+        eachBlock((b) => {
+          if (b.show && Array.isArray(b.show.rules)) { b.show.rules = b.show.rules.filter((r) => r.v !== v.id); if (!b.show.rules.length) delete b.show; }
+          if (Array.isArray(b.actions)) b.actions = b.actions.filter((a) => a.v !== v.id);
+        });
+        redraw();
+      });
+      row.append(nm, ty, init, del);
+      vs.appendChild(row);
+      if (uses) { const u = document.createElement('div'); u.className = 'hint var-uses'; u.textContent = `Used by ${uses} rule${uses > 1 ? 's' : ''}/action${uses > 1 ? 's' : ''}`; vs.appendChild(u); }
+      warn.textContent = nameProblem(v); vs.appendChild(warn);
+    });
+    const add = document.createElement('button'); add.type = 'button'; add.className = 'btn sm'; add.textContent = '+ Variable'; add.style.marginTop = '8px';
+    add.disabled = course.variables.length >= 50;
+    add.addEventListener('click', () => {
+      let n = course.variables.length + 1, name;
+      do { name = 'var' + n++; } while (course.variables.some((o) => o.name.toLowerCase() === name));
+      course.variables.push({ id: rid(), name, type: 'number', initial: 0 });
+      redraw();
+      const last = [...$('#insp').querySelectorAll('.var-row input[aria-label="Variable name"]')].pop();
+      if (last) { last.focus(); last.select(); }
+    });
+    vs.appendChild(add);
+    return vs;
   }
 
   function renderInsp() {
@@ -465,6 +647,8 @@ async function showEditor(cid) {
     });
     bs.appendChild(adds); ins.appendChild(bs);
 
+    ins.appendChild(variablesSection());
+
     const ls = section('Lesson accent colour');
     ls.appendChild(swatchRow(ACCENTS, course.accent, (col) => { course.accent = col; touch(); renderStage(); renderRail(); }));
     const h = document.createElement('div'); h.className = 'hint'; h.textContent = 'Used for buttons, quiz highlights and the “next” button.'; ls.appendChild(h);
@@ -481,6 +665,7 @@ async function showEditor(cid) {
       case 'video': return { id, type, asset: null, caption: '' };
       case 'quiz': return { id, type, question: '', options: ['', ''], correct: 0, explain: '' };
       case 'link': return { id, type, label: 'Learn more', url: 'https://' };
+      case 'button': return { id, type, label: 'Continue', actions: [{ v: '', op: '', value: '' }], next: false };
       case 'audio': return { id, type, title: '', script: '', voice: '', speed: 1, asset: null, genKey: null, transcript: true, autoplay: false };
     }
   }
@@ -496,7 +681,7 @@ async function showEditor(cid) {
 
     switch (b.type) {
       case 'heading': w.appendChild(input(b.text, (v) => { b.text = v; live(); }, 'Heading')); break;
-      case 'text': w.appendChild(field('Text', textarea(b.text, (v) => { b.text = v; live(); }, 'Write something…'), 'Wrap words in **double asterisks** for bold.')); break;
+      case 'text': w.appendChild(field('Text', textarea(b.text, (v) => { b.text = v; live(); }, 'Write something…'), 'Wrap words in **double asterisks** for bold.' + (course.variables.length ? ' Use ${name} to show a variable.' : ''))); break;
       case 'image':
       case 'video': {
         w.appendChild(mediaPicker(b));
@@ -539,6 +724,7 @@ async function showEditor(cid) {
         break;
       }
       case 'audio': w.appendChild(speechEditor(b)); break;
+      case 'button': w.appendChild(buttonEditor(b)); break;
       case 'link': {
         w.appendChild(field('Button label', input(b.label, (v) => { b.label = v; live(); })));
         const warn = document.createElement('div'); warn.className = 'warn';
@@ -548,6 +734,7 @@ async function showEditor(cid) {
         break;
       }
     }
+    w.appendChild(condEditor(b));
     return w;
   }
 
@@ -752,7 +939,7 @@ async function showEditor(cid) {
       const [css, js] = await Promise.all([fetch('/static/player.css').then((r) => r.text()), fetch('/static/player.js').then((r) => r.text())]);
       const safe = (o) => JSON.stringify(o).replace(/</g, '\\u003c').split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
       const SC = '</' + 'script>';
-      const data = { title: course.title, accent: course.accent, cards: course.cards };
+      const data = { title: course.title, accent: course.accent, cards: course.cards, variables: course.variables };
       const html = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' + esc(course.title || 'Lesson') + '</title>'
         + '<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">'
         + '<style>html,body{margin:0;height:100%;background:#0d0c10}' + css + '</style></head><body><div id="r"></div>'

@@ -223,3 +223,22 @@ select.in{appearance:auto;padding:7px 8px}
 .quiz-opts{margin-top:6px;padding-top:6px;border-top:1px dashed var(--line)}
 /* inline delete confirm on icon buttons */
 .ib.armed{width:auto;padding:0 9px;font-size:12px;font-weight:700;white-space:nowrap;background:#c0392b;color:#fff}
+/* lesson variables, rules and actions */
+.var-row,.expr-row{display:flex;gap:6px;align-items:center;margin-top:6px}
+.var-row .in,.expr-row .in{min-width:0;padding:7px 8px;font-size:13px}
+.var-row .in:first-child{flex:1.2}
+.var-row .in:nth-child(2){flex:0 0 106px}
+.var-row .in:nth-child(3){flex:1}
+.expr-row .in{flex:1}
+.expr-row select.in:first-child{flex:1.2}
+.var-uses{margin-top:3px}
+.cond{margin-top:10px;padding-top:8px;border-top:1px dashed var(--line);font-size:13px}
+.cond>summary{cursor:pointer;color:var(--muted);font-size:12px;font-weight:600;list-style:none}
+.cond>summary::-webkit-details-marker{display:none}
+.cond>summary::before{content:'▸ ';}
+.cond[open]>summary::before{content:'▾ ';}
+.cond[open]>summary{color:#6b5cff}
+.cond .btn.sm{margin-top:8px}
+.cond-match{margin-top:6px;font-size:12.5px;color:var(--muted)}
+.cond-match select.in{width:auto;padding:4px 6px;font-size:12.5px}
+.sec code{font-size:11.5px;background:#f1ece4;padding:1px 4px;border-radius:4px}

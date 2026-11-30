@@ -3,7 +3,8 @@
 Self-hosted, swipeable micro-lessons.
 
 - **Accounts:** one admin creates editor accounts. New editors pick their own password on first sign-in, everyone can change their password, and the admin can reset, disable or delete accounts.
-- **Editor:** build lessons from cards. Each card can hold headings, text, images (optionally full-bleed), video, **speech** (type a script, pick a voice, and Tapula generates the narration), quizzes or polls (feedback shows in a pop-up sheet), and button links. Drag to reorder; changes autosave.
+- **Editor:** build lessons from cards. Each card can hold headings, text, images (optionally full-bleed), video, **speech** (type a script, pick a voice, and Tapula generates the narration), quizzes or polls (feedback shows in a pop-up sheet), button links, and action buttons. Drag to reorder; changes autosave.
+- **Variables:** each lesson can have text, number and true/false variables. Show a value in any text with `${name}`, change values with action buttons (set, add, subtract, toggle), and show any block only when its rules match (all or any of them). Values are saved in the learner's browser with their progress and reset when they start over.
 - **Player:** learners open a link (`/l/<id>`) and swipe through the cards on any device. On tablets and desktops the lesson shows inside a phone mockup. Returning viewers pick up where they left off.
 - **Stats:** for each lesson you see viewers, visits, completions, average progress, a per-card "how far people got" chart, new viewers per day, quiz answer breakdowns, and how much of each recording people listened to. Tracking is anonymous: each browser gets a random ID.
 - **Export:** download any lesson as a single standalone HTML file, with media embedded.

@@ -31,6 +31,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
    - Fixed: full-card images hid the text colour choice; quiz/poll panels blended into photo backgrounds; the delete-confirmation button overflowed.
    - Added: quizzes/polls can require an answer before moving on; quizzes/polls can let learners change their answer; the progress bar can be clicked to jump to any card already reached.
 7. **Live/test split and CI:** added a `test` branch and a GitHub Actions workflow that builds and publishes images to GHCR on every push.
+8. **Variables:** per-lesson text/number/boolean variables, `${name}` in text, a Button block whose actions change values, and per-block display rules (all/any).
 
 ---
 
@@ -96,7 +97,8 @@ Checked against `server.js` on 2026-11-30.
 ## Features
 
 **Editor**
-- Card blocks: heading, text, image (inline or full-bleed), video, speech, quiz, poll, button link.
+- Card blocks: heading, text, image (inline or full-bleed), video, speech, quiz, poll, button link, action button.
+- Lesson variables panel (name, type, starting value). Renaming a variable updates its `${name}` uses; deleting one removes the rules/actions that use it.
 - Drag to reorder, autosave, Draft/Live toggle, untracked preview, standalone HTML export.
 - Shows who last edited each lesson.
 
@@ -104,6 +106,17 @@ Checked against `server.js` on 2026-11-30.
 - Title, script (up to 5000 characters), voice (grouped by language, UK English first, default `bf_emma`), speed, sample playback, generate/regenerate.
 - Warns when the audio is out of date with the script. Can upload a recording instead.
 - Options: show transcript, play automatically.
+
+**Variables**
+- Stored in the lesson JSON:
+  - `variables: [{ id, name, type: 'text'|'number'|'boolean', initial }]` (cleaned by `sanitizeVariables` in `server.js`).
+  - Any block may have `show: { match: 'all'|'any', rules: [{ v: <variable id>, op, value }] }`.
+  - Button block: `{ type: 'button', label, actions: [{ v, op, value }], next }`.
+- Rule ops: number `eq ne lt le gt ge`; text `is not has empty filled` (case-insensitive); boolean `true false`. Action ops: number `set add sub`; text `set`; boolean `true false toggle`.
+- `${name}` works in headings, text, captions, quiz text, button/link labels and speech titles/transcripts (not in generated audio). Unknown names are left as typed; values are escaped.
+- The engine is `Vars()` in `player.js`. It updates text and shows/hides blocks in place (no card rebuild). Hidden "must answer" quizzes don't block.
+- Values are saved per browser in `localStorage` (`tapula_vars_<lessonId>`) and reset by "Start over" and "Start again". They're not sent to the server or shown in stats.
+- The editor canvas and thumbnails show every block with starting values; blocks with rules get an "if" badge.
 
 **Player**
 - Touch swipe, mouse drag and keyboard navigation. Phone mockup on landscape/desktop screens.

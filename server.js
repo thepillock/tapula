@@ -300,7 +300,31 @@ function sanitizeCourse(body) {
   const title = String(body.title ?? '').slice(0, 200);
   const accent = /^#[0-9a-fA-F]{6}$/.test(body.accent || '') ? body.accent : '#ff5a36';
   const cards = Array.isArray(body.cards) ? body.cards.slice(0, 200) : [];
-  return { title, accent, cards };
+  return { title, accent, cards, variables: sanitizeVariables(body.variables) };
+}
+// Lesson variables: [{ id, name, type: 'text'|'number'|'boolean', initial }]
+function sanitizeVariables(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [], ids = new Set();
+  for (const v of list.slice(0, 50)) {
+    if (!v || typeof v !== 'object') continue;
+    const id = String(v.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    const name = String(v.name || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
+    const type = ['text', 'number', 'boolean'].includes(v.type) ? v.type : 'text';
+    if (!id || ids.has(id)) continue;
+    let initial;
+    if (type === 'number') { initial = Number(v.initial); if (!Number.isFinite(initial)) initial = 0; }
+    else if (type === 'boolean') initial = v.initial === true || v.initial === 'true';
+    else initial = String(v.initial ?? '').slice(0, 500);
+    ids.add(id);
+    out.push({ id, name, type, initial }); // the editor flags empty or duplicate names
+  }
+  return out;
+}
+// Replace ${name} with each variable's starting value (for link previews).
+function withStartValues(text, variables) {
+  const map = new Map((variables || []).map((v) => [String(v.name).toLowerCase(), v.initial]));
+  return String(text).replace(/\$\{\s*([A-Za-z0-9_]+)\s*\}/g, (m, n) => (map.has(n.toLowerCase()) ? String(map.get(n.toLowerCase())) : m));
 }
 function templateCourse() {
   return {
@@ -522,7 +546,7 @@ async function renderPlayer(req, res, row, preview) {
   const tpl = await readPublic('player.html');
   const firstImg = (course.cards || []).flatMap((c) => c.blocks || []).find((b) => b.type === 'image' && b.asset);
   const firstText = (course.cards || []).flatMap((c) => c.blocks || []).find((b) => b.type === 'text' && b.text);
-  const desc = firstText ? String(firstText.text).replace(/\*\*/g, '').slice(0, 180) : `${(course.cards || []).length} cards · swipe to learn`;
+  const desc = firstText ? withStartValues(firstText.text, course.variables).replace(/\*\*/g, '').slice(0, 180) : `${(course.cards || []).length} cards · swipe to learn`;
   const base = baseUrl(req);
   const meta = [
     `<meta property="og:type" content="website">`,
@@ -533,7 +557,7 @@ async function renderPlayer(req, res, row, preview) {
     firstImg ? `<meta property="og:image" content="${escHtml(`${base}/media/${firstImg.asset}`)}">` : '',
     preview ? '<meta name="robots" content="noindex">' : '',
   ].join('\n');
-  const publicCourse = { id: course.id, title: course.title, accent: course.accent, cards: course.cards };
+  const publicCourse = { id: course.id, title: course.title, accent: course.accent, cards: course.cards, variables: course.variables || [] };
   const html = tpl
     .replace('{{TITLE}}', escHtml(course.title || 'Lesson'))
     .replace('{{META}}', meta)
@@ -709,7 +733,7 @@ async function route(req, res) {
       return sendJson(res, 200, q.listCourses.all().map((r) => {
         const c = rowToCourse(r);
         const s = sums[c.id] || { viewers: 0, completed: 0 };
-        return { id: c.id, title: c.title, accent: c.accent, published: c.published, updatedAt: c.updatedAt, cardCount: (c.cards || []).length, firstCard: (c.cards || [])[0] || null, viewers: s.viewers, completed: s.completed || 0, createdBy: names[c.createdBy] || null, updatedBy: names[c.updatedBy] || null };
+        return { id: c.id, title: c.title, accent: c.accent, published: c.published, updatedAt: c.updatedAt, cardCount: (c.cards || []).length, firstCard: (c.cards || [])[0] || null, variables: c.variables || [], viewers: s.viewers, completed: s.completed || 0, createdBy: names[c.createdBy] || null, updatedBy: names[c.updatedBy] || null };
       }));
     }
     if (p === '/api/courses' && m === 'POST') {
