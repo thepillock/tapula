@@ -218,15 +218,15 @@ function play(root,course,opt){
   clip.appendChild(track);frame.appendChild(clip);frame.appendChild(h('div','tp-island'));
   var answers=opt.answers||{};
   var vx=Vars(course.variables,opt.vars,false);
-  function varsChanged(){vx.refresh();paintNav();if(opt.onVars)opt.onVars(vx.values());}
+  function varsChanged(){vx.refresh();layout(false);paintNav();if(opt.onVars)opt.onVars(vx.values());}
   // button: run variable changes first, then the (last) jump: 'next', 'end' or a card id
   function onAction(b){
     vx.apply(b.actions);varsChanged();
     var g=null;(Array.isArray(b.actions)?b.actions:[]).forEach(function(a){if(a&&a.go)g=String(a.go);});
     if(!g&&b.next)g='next'; // older lessons
     if(!g)return;
-    var n=g==='next'?i+1:g==='end'?N-1:(idx[g]!=null?idx[g]:-1);
-    if(n>=0&&n!==i)go(n);
+    var n=g==='next'?nextVis(i):g==='end'?N-1:(idx[g]!=null?idx[g]:-1);
+    if(n>=0&&n!==i)go(n,'button'); // an explicit jump may land on a hidden card
   }
   var els=cards.map(function(c){return renderCard(c,{media:opt.media,accent:accent,vx:vx,onAction:onAction,answers:answers,onAnswer:function(id,k){answers[id]=k;if(opt.onAnswer)opt.onAnswer(id,k);},onListen:opt.onListen});});
   var end=h('div','tp-card tp-dark tp-end');end.style.background='#16151a';
@@ -254,7 +254,9 @@ function play(root,course,opt){
     if(d.canChange&&d.result==='poll')html+='<p class="tp-sheet-small">You can change your answer at any time.</p>';
     body.innerHTML=html;
     sheetWrap.querySelector('.tp-sheet-close').textContent=d.retry?'Try again':'Close';
-    sheetWrap.querySelector('.tp-sheet-next').textContent=i>=N-2?'Finish \u203a':'Continue \u203a';
+    var sn=sheetWrap.querySelector('.tp-sheet-next');
+    sn.textContent=nextVis(i)===N-1?'Finish \u203a':'Continue \u203a';
+    sn.style.display=lockedAt(i)?'none':''; // this card moves on by its buttons only
     sheetWrap.classList.add('open');sheetOpen=true;
     setTimeout(function(){try{sheetWrap.querySelector('.tp-sheet-next').focus({preventScroll:true});}catch(_){}},50);
   }
@@ -262,7 +264,7 @@ function play(root,course,opt){
   track.addEventListener('tp-feedback',function(e){e.preventDefault();openSheet(e.detail);});
   sheetWrap.querySelector('.tp-sheet-bg').addEventListener('click',closeSheet);
   sheetWrap.querySelector('.tp-sheet-close').addEventListener('click',closeSheet);
-  sheetWrap.querySelector('.tp-sheet-next').addEventListener('click',function(){closeSheet();go(i+1);});
+  sheetWrap.querySelector('.tp-sheet-next').addEventListener('click',function(){closeSheet();go(nextVis(i));});
   var nav=h('div','tp-nav'),prev=h('button','tp-btn','‹'),count=h('div','tp-count'),next=h('button','tp-btn tp-next','›');
   prev.type=next.type='button';prev.setAttribute('aria-label','Previous');next.setAttribute('aria-label','Next');
   nav.appendChild(prev);nav.appendChild(count);nav.appendChild(next);clip.appendChild(nav);
@@ -280,14 +282,31 @@ function play(root,course,opt){
   if(Array.isArray(opt.path))opt.path.forEach(function(id){if(idx[id]!=null)path.push(idx[id]);});
   var toast=h('div','tp-toast');clip.appendChild(toast);var toastT=0;
   function blockedAt(k){return !!els[k].querySelector('.tp-quiz[data-required]:not(.answered):not([hidden])');}
-  function nudge(){
-    toast.textContent='Answer the question to continue';toast.classList.add('show');
+  // card set to 'learners must tap a button to move on'
+  function lockedAt(k){return k<cards.length&&!!(cards[k]&&cards[k].lock);}
+  // card display conditions: the current card and the end card always count as visible
+  function ruleOK(k){return k>=cards.length||vx.test(cards[k]&&cards[k].show);}
+  function visible(k){return k===i||ruleOK(k);}
+  function nextVis(k){for(var m=k+1;m<N-1;m++)if(visible(m))return m;return N-1;}
+  function prevVis(k){for(var m=k-1;m>=0;m--)if(visible(m))return m;return -1;}
+  function slot(k){var n=0;for(var m=0;m<k;m++)if(els[m].style.display!=='none')n++;return n;} // position in the strip
+  // hide cards whose rules don't match and slide the strip to the current card
+  function layout(anim){
+    cards.forEach(function(_,k){var on=visible(k);els[k].style.display=on?'':'none';prog.children[k].style.display=on?'':'none';});
+    track.style.transition=anim?'transform .38s cubic-bezier(.2,.8,.2,1)':'none';
+    track.style.transform='translateX('+(-100*slot(i))+'%)';
+    var vis=0,at=0;for(var m=0;m<cards.length;m++)if(visible(m)){vis++;if(m<=i)at++;}
+    count.textContent=i<cards.length?at+' / '+vis:'';
+    prev.disabled=(prevVis(i)<0&&!path.length)||i===N-1;next.disabled=i===N-1;
+  }
+  function nudge(why){
+    toast.textContent=why==='lock'?'Choose an option to continue':'Answer the question to continue';toast.classList.add('show');
     clearTimeout(toastT);toastT=setTimeout(function(){toast.classList.remove('show');},2200);
-    var q=els[i].querySelector('.tp-quiz[data-required]:not(.answered):not([hidden])');
+    var q=why==='lock'?els[i].querySelector('.tp-inner'):els[i].querySelector('.tp-quiz[data-required]:not(.answered):not([hidden])');
     if(q){q.classList.remove('tp-shake');void q.offsetWidth;q.classList.add('tp-shake');}
   }
   function paintNav(){
-    var locked=i<N-1&&blockedAt(i);
+    var locked=i<N-1&&(blockedAt(i)||lockedAt(i));
     next.classList.toggle('tp-locked',locked);
     hint.style.visibility=locked?'hidden':'';
     Array.prototype.forEach.call(prog.children,function(s,k){
@@ -296,17 +315,19 @@ function play(root,course,opt){
     });
   }
   track.addEventListener('tp-answered',paintNav);
-  // how: undefined = forward or jump, 'back' = retracing (path already popped), 'reset', 'init'
+  // how: undefined = swipe/next/progress bar, 'button' = a button's jump, 'back' = retracing (path already popped), 'reset', 'init'
   function go(n,how){
     n=Math.max(0,Math.min(N-1,n));
-    var anim=how!=='init';
-    if(!how&&n!==i&&path.indexOf(n)<0&&blockedAt(i)){nudge();n=i;} // required question on this card
-    if(!how&&n!==i&&i<N-1){var at=path.indexOf(n);if(at>=0)path=path.slice(0,at);else path.push(i);}
+    var anim=how!=='init',fwd=!how||how==='button';
+    if(fwd&&n!==i&&path.indexOf(n)<0){
+      if(blockedAt(i)){nudge();n=i;} // required question on this card
+      else if(!how&&lockedAt(i)){nudge('lock');n=i;} // buttons only
+    }
+    if(fwd&&n!==i&&i<N-1){var at=path.indexOf(n);if(at>=0)path=path.slice(0,at);else path.push(i);}
     closeSheet();
     if(n>0)hint.classList.add('gone');
     i=n;
-    track.style.transition=anim===false?'none':'transform .38s cubic-bezier(.2,.8,.2,1)';
-    track.style.transform='translateX('+(-100*i)+'%)';
+    layout(anim);
     els.forEach(function(e,k){
       if(k!==i)e.querySelectorAll('video,audio').forEach(function(v){try{v.pause();}catch(_){}});
       e.setAttribute('aria-hidden',k!==i?'true':'false');
@@ -315,8 +336,6 @@ function play(root,course,opt){
     if(i<cards.length)seen[i]=1;
     paintNav();
     frame.classList.toggle('tp-on-light',els[i].classList.contains('tp-light'));
-    count.textContent=i<cards.length?(i+1)+' / '+cards.length:'';
-    prev.disabled=(i===0&&!path.length)||i===N-1;next.disabled=i===N-1;
     var ap=els[i].querySelector('.tp-aud[data-autoplay] audio');
     if(ap&&ap.paused&&anim!==false){try{var pr=ap.play();if(pr&&pr.catch)pr.catch(function(){});}catch(_){}}
     if(opt.onChange)opt.onChange(i,cards.length,i===N-1,{cardId:cid(i),path:path.map(cid).filter(Boolean),seen:Object.keys(seen).map(Number).sort(function(a,b){return a-b;}).map(cid).filter(Boolean)});
@@ -324,13 +343,13 @@ function play(root,course,opt){
   function back(){
     if(i===N-1)return;
     if(path.length)go(path.pop(),'back');
-    else if(i>0)go(i-1,'back');
+    else if(prevVis(i)>=0)go(prevVis(i),'back');
     else go(i,'back');
   }
   prev.addEventListener('click',back);
-  next.addEventListener('click',function(){go(i+1);});
+  next.addEventListener('click',function(){go(nextVis(i));});
   // back to the first card with starting values and an empty route
-  function reset(){vx.reset();path=[];varsChanged();go(0,'reset');}
+  function reset(){vx.reset();path=[];vx.refresh();go(ruleOK(0)?0:nextVis(0),'reset');if(opt.onVars)opt.onVars(vx.values());}
   end.querySelector('.tp-again').addEventListener('click',reset);
 
   /* ---- drag / swipe: touch events for fingers, pointer events for mouse & pen ---- */
@@ -347,14 +366,14 @@ function play(root,course,opt){
       else{if(Math.abs(my)>14)down=false;return false;}
     }
     dx=mx;
-    if((i===0&&dx>0)||(i===N-1&&dx<0))dx*=0.3;
-    track.style.transform='translateX(calc('+(-100*i)+'% + '+dx+'px))';
+    if((dx>0&&prevVis(i)<0&&!path.length)||(dx<0&&(i===N-1||lockedAt(i))))dx*=0.3;
+    track.style.transform='translateX(calc('+(-100*slot(i))+'% + '+dx+'px))';
     return true;
   }
   function dEnd(){
     if(!down)return;down=false;if(!drag)return;drag=false;
     var w=clip.clientWidth,v=dx/Math.max(1,Date.now()-st);
-    if(dx<-w*0.18||(v<-0.35&&dx<-25))go(i+1);
+    if(dx<-w*0.18||(v<-0.35&&dx<-25))go(nextVis(i));
     else if(dx>w*0.18||(v>0.35&&dx>25))back();
     else go(i);
   }
@@ -386,13 +405,14 @@ function play(root,course,opt){
 
   function key(e){
     var t=e.target;if(t&&t.closest&&t.closest('input,textarea'))return;
-    if(e.key==='ArrowRight'||e.key==='PageDown'){go(i+1);}
+    if(e.key==='ArrowRight'||e.key==='PageDown'){go(nextVis(i));}
     else if(e.key==='ArrowLeft'||e.key==='PageUp'){back();}
     else if(e.key==='Escape'&&sheetOpen){closeSheet();}
     else if(e.key==='Escape'&&opt.onExit){opt.onExit();}
   }
   window.addEventListener('keydown',key);
-  go(Math.min(opt.start||0,N-1),'init');
+  var s0=Math.min(opt.start||0,N-1);
+  go(s0===0&&!ruleOK(0)?nextVis(0):s0,'init');
   return {go:function(n){go(n);},reset:reset,destroy:function(){window.removeEventListener('keydown',key);root.innerHTML='';root.classList.remove('tp-root');}};
 }
 window.TapPlayer={renderCard:renderCard,play:play,esc:esc};

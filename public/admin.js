@@ -394,7 +394,9 @@ async function showEditor(cid) {
     course.cards.forEach((c, k) => {
       const it = document.createElement('button'); it.type = 'button'; it.className = 'cthumb' + (k === sel ? ' on' : ''); it.draggable = true;
       it.setAttribute('aria-label', 'Card ' + (k + 1));
-      it.innerHTML = `<span class="num">${k + 1}</span>`; it.appendChild(thumb(c, course.accent, 96, course.variables));
+      const hasRules = c.show && Array.isArray(c.show.rules) && c.show.rules.length;
+      it.innerHTML = `<span class="num">${k + 1}</span>`
+        + (hasRules || c.lock ? `<span class="cflags">${hasRules ? '<b title="Shown only when its rules match">if</b>' : ''}${c.lock ? '<b title="No swiping forward: learners use a button">⇥</b>' : ''}</span>` : ''); it.appendChild(thumb(c, course.accent, 96, course.variables));
       it.addEventListener('click', () => { sel = k; renderAll(); });
       it.addEventListener('dragstart', (e) => { dragFrom = k; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(k)); } catch (_) {} });
       it.addEventListener('dragover', (e) => { if (dragFrom === null) return; e.preventDefault(); it.classList.add('drop'); });
@@ -445,10 +447,12 @@ async function showEditor(cid) {
     s.value = value; s.addEventListener('change', () => on(s.value)); return s;
   }
   function eachBlock(fn) { course.cards.forEach((c) => c.blocks.forEach(fn)); }
+  // cards and blocks: anything that can carry display rules or actions
+  function eachItem(fn) { course.cards.forEach((c) => { fn(c); c.blocks.forEach(fn); }); }
   // every rule or action that points at a variable
   function refsTo(id) {
     const out = [];
-    eachBlock((b) => {
+    eachItem((b) => {
       if (b.show && Array.isArray(b.show.rules)) b.show.rules.forEach((r) => { if (r.v === id) out.push(r); });
       if (Array.isArray(b.actions)) b.actions.forEach((a) => { if (a.v === id) out.push(a); });
     });
@@ -501,12 +505,12 @@ async function showEditor(cid) {
     p.textContent = 'Add a variable under “Lesson variables” (below the blocks) first.';
     return p;
   }
-  function condEditor(b) {
+  function condEditor(b, what = '') {
     const box = document.createElement('details'); box.className = 'cond';
     const rules = (b.show && Array.isArray(b.show.rules)) ? b.show.rules : [];
     box.open = rules.length > 0;
     const sum = document.createElement('summary');
-    sum.textContent = rules.length ? `Shown only if… (${rules.length} rule${rules.length > 1 ? 's' : ''})` : 'Show only if…';
+    sum.textContent = (rules.length ? `${what ? 'Card shown' : 'Shown'} only if… (${rules.length} rule${rules.length > 1 ? 's' : ''})` : `Show ${what}only if…`);
     box.appendChild(sum);
     if (!course.variables.length) { box.appendChild(noVarsHint()); return box; }
     if (rules.length > 1) {
@@ -623,7 +627,7 @@ async function showEditor(cid) {
       del.title = uses ? `Remove (also removes the ${uses} rule${uses > 1 ? 's' : ''}/action${uses > 1 ? 's' : ''} that use it)` : 'Remove';
       twoStep(del, '×', () => {
         course.variables.splice(vi, 1);
-        eachBlock((b) => {
+        eachItem((b) => {
           if (b.show && Array.isArray(b.show.rules)) { b.show.rules = b.show.rules.filter((r) => r.v !== v.id); if (!b.show.rules.length) delete b.show; }
           if (Array.isArray(b.actions)) b.actions = b.actions.filter((a) => a.v !== v.id);
         });
@@ -676,6 +680,17 @@ async function showEditor(cid) {
     const shc = sh.querySelector('input'); shc.checked = !!card.shadow;
     shc.addEventListener('change', () => { card.shadow = shc.checked || undefined; live(); });
     cs.appendChild(sh);
+    const lk = document.createElement('label'); lk.className = 'chk';
+    lk.innerHTML = '<input type="checkbox"> No swiping forward <span class="muted">(a button moves on)</span>';
+    const lkc = lk.querySelector('input'); lkc.checked = !!card.lock;
+    lkc.addEventListener('change', () => { card.lock = lkc.checked || undefined; touch(); renderAll(); });
+    cs.appendChild(lk);
+    if (card.lock && !card.blocks.some((b) => b.type === 'button' && Array.isArray(b.actions) && b.actions.some((a) => a && a.go))) {
+      const wn = document.createElement('div'); wn.className = 'warn';
+      wn.textContent = 'No button on this card goes to another card, so learners can only go back. Add a button with a “Go to a card” action.';
+      cs.appendChild(wn);
+    }
+    cs.appendChild(condEditor(card, 'this card '));
     const acts = document.createElement('div'); acts.className = 'row card-acts';
     acts.innerHTML = `<button class="btn sm" data-a="up" ${sel === 0 ? 'disabled' : ''}>↑ Move</button><button class="btn sm" data-a="down" ${sel === course.cards.length - 1 ? 'disabled' : ''}>↓ Move</button><button class="btn sm" data-a="dup">Duplicate</button><button class="btn sm danger" data-a="del" ${course.cards.length < 2 ? 'disabled' : ''}>Delete</button>`;
     acts.querySelector('[data-a=up]').addEventListener('click', () => { const [m] = course.cards.splice(sel, 1); course.cards.splice(sel - 1, 0, m); sel--; touch(); renderAll(); });

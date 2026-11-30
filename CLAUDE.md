@@ -33,6 +33,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
 7. **Live/test split and CI:** added a `test` branch and a GitHub Actions workflow that builds and publishes images to GHCR on every push.
 8. **Variables:** per-lesson text/number/boolean variables, `${name}` in text, a Button block whose actions change values, and per-block display rules (all/any).
 9. **Branching:** button actions can go to any card (replacing the old "go to next card" checkbox). Back retraces the learner's route, and stats count cards actually seen.
+10. **Card rules and locks:** cards can have display rules (hidden cards are skipped) and a "No swiping forward" option so learners must use a button.
 
 ---
 
@@ -123,7 +124,12 @@ Checked against `server.js` on 2026-11-30.
 - Jump targets are card ids, so reordering cards keeps links. A deleted target is ignored by the player and shown as "(deleted card)" in the editor.
 - The player keeps the learner's route (`path`). Back pops it; going to a card already on the route truncates it, like browser history. Saved as `tapula_path_<lessonId>` (card ids); seen cards as `tapula_seen_<lessonId>` (these are the clickable progress-bar segments).
 - The "must answer" lock only checks the current card, so jumping past a required question doesn't trap the learner.
-- Swiping forward is still linear, so a branch's last card should have a button that jumps to where the paths rejoin. Card-level display conditions (planned next) will let skipped branches stay hidden.
+- Swiping forward goes to the next *visible* card, so branches can be built with card display rules instead of rejoin buttons.
+
+**Card rules and locks**
+- A card may have `show` (same shape as blocks) and `lock: true`.
+- Hidden cards get `display:none` in the strip and progress bar, and are left out of "3 / 7". Next/Back/swipe skip them. A button's explicit jump can still land on one, and the current card never hides itself when variables change.
+- `lock`: ›, swipe, →, forward progress-bar clicks and the quiz sheet's Continue are blocked (toast: "Choose an option to continue"). Back and buttons still work. The editor warns if a locked card has no jump button.
 - The editor canvas and thumbnails show every block with starting values; blocks with rules get an "if" badge.
 
 **Player**
