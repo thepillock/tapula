@@ -130,10 +130,12 @@ function block(b,media,opt){
         var detail={result:result,picked:vx.interp(opts[k]),answer:hasAns&&!retry?vx.interp(opts[b.correct]):null,explain:retry?'':vx.interp(b.explain||''),retry:retry,canChange:change};
         var ev;
         try{ev=new CustomEvent('tp-feedback',{bubbles:true,cancelable:true,detail:detail});}catch(_){ev=null;}
-        if(ev)btns[k].dispatchEvent(ev);
+        if(ev&&!b.noSheet)btns[k].dispatchEvent(ev); // noSheet: author turned the pop-up off
         if(!ev||!ev.defaultPrevented){
-          fb.innerHTML=hasAns?((result==='right'?'<b>Correct!</b> ':'<b>Not quite.</b> ')+(retry?'Have another go.':fmt(vx.interp(b.explain||'')))):fmt(vx.interp(b.explain||'Thanks for answering.'));
-          fb.classList.add('show');
+          var ex=vx.interp(b.explain||'');
+          if(hasAns)fb.innerHTML=(result==='right'?'<b>Correct!</b> ':'<b>Not quite.</b> ')+(retry?'Have another go.':fmt(ex));
+          else fb.innerHTML=fmt(ex||(b.noSheet?'':'Thanks for answering.'));
+          fb.classList.toggle('show',!!fb.innerHTML);
         }
         if(opt.onAnswer&&b.id)opt.onAnswer(b.id,k);
       }

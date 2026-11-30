@@ -871,7 +871,7 @@ async function showEditor(cid) {
         row.append(add, none); ol.appendChild(row);
         w.appendChild(ol);
         const opts2 = document.createElement('div'); opts2.className = 'quiz-opts';
-        opts2.innerHTML = '<label class="chk"><input type="checkbox" data-o="required"> Must answer before moving on</label><label class="chk"><input type="checkbox" data-o="allowChange"> Learner can change their answer <span class="muted">(quizzes: try again until right)</span></label>';
+        opts2.innerHTML = '<label class="chk"><input type="checkbox" data-o="required"> Must answer before moving on</label><label class="chk"><input type="checkbox" data-o="allowChange"> Learner can change their answer <span class="muted">(quizzes: try again until right)</span></label><label class="chk"><input type="checkbox" data-o="noSheet"> No pop-up after answering <span class="muted">(feedback shows on the card)</span></label>';
         opts2.querySelectorAll('input').forEach((cb) => { const k = cb.dataset.o; cb.checked = !!b[k]; cb.addEventListener('change', () => { b[k] = cb.checked || undefined; live(); }); });
         w.appendChild(opts2);
         w.appendChild(answerActions(b));

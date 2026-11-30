@@ -142,7 +142,7 @@ Checked against `server.js` on 2026-11-30.
 **Player**
 - Touch swipe, mouse drag and keyboard navigation. Phone mockup on landscape/desktop screens.
 - Resumes where the viewer left off. Open Graph tags for link previews.
-- Quiz/poll feedback appears in a pop-up sheet with Close and Continue buttons. Optional "must answer to continue" and "can change answer".
+- Quiz/poll feedback appears in a pop-up sheet with Close and Continue buttons. A question can turn the pop-up off (`noSheet: true`): the answer is just highlighted, and any feedback (or "Correct!"/"Not quite.") shows on the card. Optional "must answer to continue" and "can change answer".
 - Clickable progress bar to jump to any card already reached.
 - Custom audio player with a seek bar; audio and video pause on swipe.
 
