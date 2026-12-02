@@ -2,7 +2,7 @@
 
 Self-hosted, swipeable micro-lessons.
 
-- **Accounts:** one admin creates editor accounts. New editors pick their own password on first sign-in, everyone can change their password, and the admin can reset, disable or delete accounts.
+- **Accounts and tenants:** host several clients or brands on one instance. Platform admins manage tenants; each tenant has its own admins (view, publish, manage users) and course creators (edit lessons), who only ever see their own tenant.
 - **Editor:** build lessons from cards. Each card has a background colour or photo, and can hold headings, text, images, video, **speech** (type a script, pick a voice, and Tapula generates the narration), quizzes or polls (feedback shows in a pop-up sheet), button links, and action buttons. Drag to reorder; changes autosave. The settings panel has three tabs: the card's blocks, the card's own settings, and lesson-wide settings.
 - **Variables:** each lesson can have text, number and true/false variables. Show a value in any text with `${name}`, change values with action buttons (set, add, subtract, toggle), and show any block only when its rules match (all or any of them). Values are saved in the learner's browser with their progress and reset when they start over.
 - **Branching:** a button can also jump to any card (or the end), so learners can take different paths. Back retraces the path they took, and stats count the cards each viewer actually saw.
@@ -112,9 +112,15 @@ The audio is made once, when you click **Generate audio**. If you change the scr
 
 ## Accounts
 
-- **Admin** (one account, created on first run): everything below, plus **Users**, where you add editors, reset their passwords, and disable or delete them.
-- **Editors** can create, edit, publish and delete any lesson, and see all stats.
-- New editors and reset accounts get a temporary password and must choose their own when they next sign in.
+Tapula is multi-tenant: one instance can host several clients or brands (**tenants**), each with its own lessons and users. Tenant users never see other tenants, or even that they exist.
+
+- **Platform admins** (the first account, created on first run, is one) see and edit everything. They manage **Tenants** (add, rename, disable, delete) and all **Users**, can create lessons in any tenant, and can move a lesson to another tenant.
+- **Tenant admins** see their own tenant's lessons and stats. They can preview, publish/unpublish, copy links and export HTML, but not edit or delete lessons. They manage their own tenant's users (admins and course creators).
+- **Course creators** create, edit, publish and delete their own tenant's lessons, and see their stats.
+- Usernames are unique across the whole instance, so use something like `name@company`. Letters, numbers, `@`, dot, dash and underscore are allowed.
+- New users and reset accounts get a temporary password and must choose their own when they next sign in. Changing someone's role signs them out.
+- Disabling a tenant signs its users out, stops them signing in and takes its lesson links offline. Deleting a tenant removes its lessons, stats and users (type its name to confirm).
+- When upgrading from a single-tenant version, existing lessons and editors move into a tenant called **Default** (rename it on the Tenants page), editors become course creators and the admin becomes a platform admin.
 - Changing your password signs out your other devices.
 
 **Forgotten the admin password?** Reset it from the server:
@@ -128,7 +134,7 @@ docker exec -u 99:100 tapula node server.js reset-password admin 'new-password-h
 | Path | Who | What |
 |---|---|---|
 | `/admin` | you | Library, editor and stats (password protected) |
-| `/l/<id>` | anyone | Swipe player for a **published** lesson (drafts return 404; add `?preview` while signed in to preview without tracking) |
+| `/l/<id>` | anyone | Swipe player for a **published** lesson (drafts and disabled tenants return 404; add `?preview` while signed in to preview a lesson you can see, without tracking) |
 | `/media/<id>` | anyone | Uploaded images and video (supports range requests for seeking) |
 | `/api/track` | player | Anonymous view, progress and quiz events (rate-limited) |
 | `/healthz` | monitoring | Returns `ok` |

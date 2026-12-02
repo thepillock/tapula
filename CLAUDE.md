@@ -36,6 +36,7 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
 10. **Card rules and locks:** cards can have display rules (hidden cards are skipped) and a "No swiping forward" option so learners must use a button.
 11. **Editor tabs:** the settings panel was split into Blocks / Card / Lesson tabs, and background images moved from a "fill" image block to the card's own settings.
 12. **Scoring:** rules can compare two variables, and quiz/poll answers can change variables (for result cards picked by the totals).
+13. **Multi-tenancy:** tenants (clients/brands) with platform admins, tenant admins and course creators. See "Accounts and security".
 
 ---
 
@@ -51,8 +52,8 @@ This file sums up the work done so far in claude.ai chats, so a new Claude Code 
 
 | Path | Who | What |
 |---|---|---|
-| `/admin` | editors | Library, editor, stats, accounts (sign-in required) |
-| `/l/<id>` | anyone | Swipe player for a **published** lesson (drafts return 404; `?preview` while signed in previews without tracking) |
+| `/admin` | signed-in users | Library, editor, stats, users, tenants (by role) |
+| `/l/<id>` | anyone | Swipe player for a **published** lesson (drafts and disabled tenants return 404; `?preview` lets a signed-in user who can see the lesson preview it without tracking) |
 | `/media/<id>` | anyone | Uploaded images, video and audio (supports range requests) |
 | `/api/track` | player | Anonymous view, progress, quiz and listening events (rate-limited) |
 | `/healthz` | monitoring | Returns `ok` |
@@ -79,10 +80,21 @@ Checked against `server.js` on 2026-11-30.
 
 ## Accounts and security
 
-- One **admin** plus **editor** accounts. Passwords are stored as **scrypt** hashes; sessions are held on the server.
-- On first run, the admin is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
-- New editors and reset accounts get a temporary password and **must change it on first sign-in**.
-- Editors can create, edit, publish and delete any lesson and see all stats. Only the admin manages accounts.
+- **Tenants** (`tenants` table: id, name, disabled) hold lessons, users and uploads (`tenant_id` on `courses`, `users`, `media`).
+- Roles (`users.role`):
+  - `platform`: platform admin, `tenant_id` NULL. Sees and edits everything, manages tenants and all users, moves lessons between tenants. Several are allowed.
+  - `tenant_admin`: own tenant only. Views lessons and stats, previews, publishes/unpublishes, exports HTML, manages its tenant's admins and creators. Can't edit, delete, duplicate or reset stats. Shown as "Admin" to tenant users.
+  - `creator`: own tenant only. Creates, edits, publishes and deletes lessons; sees stats. No user management.
+- Permission helpers in `server.js`: `isPlatform`, `canSeeCourse`, `canEditCourse`, `canEditLessons`, `canManageUsers`, `canSeeUser`. Every lesson/stats/user/upload route checks them. Anything outside the user's tenant returns **404**, never 403, so tenants can't learn about each other. `/api/tenants` is 404 for non-platform users.
+- Tenant users see platform admins as "Platform team" in "last edited by" (`nameMap(viewer)`).
+- Uploads and generated audio take the tenant of the lesson being edited (`/api/media?course=<id>`, `course` in the TTS body). Saving a lesson rejects media ids from another tenant unless the lesson already used them (`foreignMedia`). Moving a lesson moves its media too.
+- A disabled tenant: its users can't sign in (sessions are also rejected), its lessons 404 and aren't tracked. Deleting a tenant needs its exact name and removes its lessons, stats, users (media is then garbage-collected).
+- Safety: can't change/disable/delete yourself; the last active platform admin can't be disabled, demoted or deleted; a tenant admin can't remove their tenant's last active tenant admin. Changing role/tenant ends that user's sessions.
+- Usernames are global and unique (`[a-z0-9._@-]{2,64}`); the owner uses `name@company` by convention.
+- Migration (on start, idempotent): `admin` -> `platform`; `editor` -> `creator`; editors/lessons/media without a tenant go into a tenant called "Default".
+- Passwords are stored as **scrypt** hashes; sessions are held on the server.
+- On first run, a platform admin is created from `ADMIN_USERNAME` / `ADMIN_PASSWORD`.
+- New users and reset accounts get a temporary password and **must change it on first sign-in**.
 - Forgotten password: `node server.js reset-password <user> <pw>` on the server.
 
 ## Text-to-speech
@@ -100,6 +112,10 @@ Checked against `server.js` on 2026-11-30.
 ---
 
 ## Features
+
+**Library**
+- Platform admins get a tenant filter (remembered in `localStorage` `tapula_tenant`), the tenant name on each lesson, and a move (⇄) button. New lessons go into the filtered tenant, or a picker asks.
+- Tenant admins get Preview, Stats, Publish/Unpublish, Link and Export (⤓) instead of Edit/Delete. `#edit-<id>` redirects them to stats.
 
 **Editor**
 - Settings panel tabs: **Blocks** (the card's content), **Card N** (background colour/image, overlay, text colour, shadow, no swiping forward, display rules, move/duplicate/delete), **Lesson** (variables, accent colour). The chosen tab is remembered (`localStorage` `tapula_ed_tab`).
@@ -188,6 +204,6 @@ Copy the data folder. Because SQLite runs in WAL mode, stop the container first 
 ## Ideas not yet built
 
 - QR code on the share dialog
-- Per-editor lesson ownership/permissions; more than one admin
+- Per-tenant branding (logo, default accent colour, own share-link domain); per-tenant quotas
 - Lesson collections / courses made of several lessons
 - Exporting stats as CSV

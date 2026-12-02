@@ -260,3 +260,11 @@ select.in{appearance:auto;padding:7px 8px}
 .ans-acts:first-of-type{border-top:0}
 .ans-t{font-size:12px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ans-acts .btn.sm{margin-top:6px}
+/* multi-tenancy */
+.tfilter{margin-top:18px;gap:8px}
+.tfilter label{font-size:13px;font-weight:600;color:var(--muted)}
+.tfilter select.in{width:auto;min-width:200px}
+.lesson .meta p.tname{font-size:12px;font-weight:600;color:var(--ink);margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dlg select.in{margin:8px 0 4px}
+table.users select.in{width:auto;min-width:130px;padding:5px 6px;font-size:13px}
+table.users td input.in{min-width:160px;padding:5px 8px;font-size:13px}

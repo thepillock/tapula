@@ -41,8 +41,26 @@ async function ttsAudio(path, body) {
 }
 const IMG_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 const VID_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
-let config = { baseUrl: location.origin, maxUploadMb: 100, me: { name: '', role: 'editor' }, minPassword: 8 };
+let config = { baseUrl: location.origin, maxUploadMb: 100, me: { name: '', role: 'creator' }, minPassword: 8 };
 let cleanup = null;
+let editingCourse = null; // lesson open in the editor: uploads and generated audio belong to its tenant
+/* roles: platform admin (everything), tenant admin (view, publish, users), course creator (edit lessons) */
+const isPlat = () => config.me.role === 'platform';
+const canEditRole = () => config.me.role === 'platform' || config.me.role === 'creator';
+const canUsersRole = () => config.me.role === 'platform' || config.me.role === 'tenant_admin';
+// Tenant users never see the word "tenant": to them a tenant admin is just "Admin".
+function roleLabel(r) {
+  if (r === 'platform') return 'Platform admin';
+  if (r === 'tenant_admin') return isPlat() ? 'Tenant admin' : 'Admin';
+  return 'Course creator';
+}
+let tenantsCache = null;
+async function getTenants(refresh) {
+  if (!isPlat()) return [];
+  if (!tenantsCache || refresh) tenantsCache = await api('GET', '/api/tenants');
+  return tenantsCache;
+}
+const tenantOptions = (list, selected) => list.map((t) => `<option value="${esc(t.id)}"${t.id === selected ? ' selected' : ''}>${esc(t.name)}${t.disabled ? ' (disabled)' : ''}</option>`).join('');
 
 /* ---------------- api ---------------- */
 async function api(method, url, body) {
@@ -62,7 +80,7 @@ async function api(method, url, body) {
 function upload(file, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open('POST', '/api/media');
+    x.open('POST', '/api/media' + (editingCourse ? '?course=' + encodeURIComponent(editingCourse) : ''));
     x.setRequestHeader('Content-Type', file.type);
     x.setRequestHeader('X-Tapula', '1');
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
@@ -128,17 +146,21 @@ function route() {
   const h = location.hash.slice(1);
   if (config.me.mustChange) return showAccount(true);
   if (h === 'account') return showAccount(false);
-  if (h === 'users') return config.me.role === 'admin' ? showUsers() : (location.hash = '');
-  if (h.startsWith('edit-') && ID_RE.test(h.slice(5))) return showEditor(h.slice(5));
+  if (h === 'users') return canUsersRole() ? showUsers() : (location.hash = '');
+  if (h === 'tenants') return isPlat() ? showTenants() : (location.hash = '');
+  if (h.startsWith('edit-') && ID_RE.test(h.slice(5))) return canEditRole() ? showEditor(h.slice(5)) : (location.hash = 'stats-' + h.slice(5));
   if (h.startsWith('stats-') && ID_RE.test(h.slice(6))) return showStats(h.slice(6));
   showHome();
 }
 
 /* ---------------- account & users ---------------- */
 function userMenu() {
-  return `<span class="who">${esc(config.me.name || config.me.username)}${config.me.role === 'admin' ? ' <span class="badge">Admin</span>' : ''}</span>
+  const me = config.me;
+  const badge = me.role === 'creator' ? '' : ` <span class="badge">${esc(roleLabel(me.role))}</span>`;
+  return `<span class="who">${esc(me.name || me.username)}${badge}</span>
     <a class="btn ghost signout" href="#account">Account</a>
-    ${config.me.role === 'admin' ? '<a class="btn ghost signout" href="#users">Users</a>' : ''}
+    ${isPlat() ? '<a class="btn ghost signout" href="#tenants">Tenants</a>' : ''}
+    ${canUsersRole() ? '<a class="btn ghost signout" href="#users">Users</a>' : ''}
     <button class="btn ghost signout" id="out">Sign out</button>`;
 }
 function wireUserMenu() {
@@ -156,7 +178,7 @@ function showAccount(forced) {
   shell(`<div class="st narrow">
     <div class="st-top">${forced ? '<div class="brand"><span class="logo"></span>Tapula</div>' : '<a class="btn ghost" href="#">← Lessons</a>'}<span class="sp"></span>${forced ? '<button class="btn ghost signout" id="out">Sign out</button>' : ''}</div>
     <h1>${forced ? 'Choose a new password' : 'Your account'}</h1>
-    <p class="sub">${forced ? 'Your account was set up with a temporary password. Pick your own to continue.' : `Signed in as <b>${esc(me.username)}</b>${me.role === 'admin' ? ' (admin)' : ''}.`}</p>
+    <p class="sub">${forced ? 'Your account was set up with a temporary password. Pick your own to continue.' : `Signed in as <b>${esc(me.username)}</b> (${esc(roleLabel(me.role).toLowerCase())}${me.tenantName ? ', ' + esc(me.tenantName) : ''}).`}</p>
     ${forced ? '' : `<form class="panel form" id="nameF"><h3>Display name</h3><p class="note">Shown next to lessons you edit.</p>
       <div class="frow2"><input class="in" id="nm" maxlength="60"><button class="btn primary">Save</button></div><div class="form-msg" id="nameMsg"></div></form>`}
     <form class="panel form" id="pwF"><h3>Change password</h3><p class="note">At least ${config.minPassword} characters. Signs you out on your other devices.</p>
@@ -189,24 +211,39 @@ function showAccount(forced) {
 }
 
 async function showUsers() {
+  const plat = isPlat();
+  let tenants = [];
+  if (plat) { try { tenants = await getTenants(true); } catch (x) { tenants = []; } }
+  const roleChoices = plat ? ['creator', 'tenant_admin', 'platform'] : ['creator', 'tenant_admin'];
+  const roleOpts = (sel) => roleChoices.map((r) => `<option value="${r}"${r === sel ? ' selected' : ''}>${esc(roleLabel(r))}</option>`).join('');
   shell(`<div class="st">
-    <div class="st-top"><a class="btn ghost" href="#">← Lessons</a><span class="sp"></span></div>
-    <h1>Users</h1><p class="sub">Editors can create, edit, publish and view stats for all lessons. Only you can manage accounts.</p>
-    <form class="panel form" id="addF"><h3>Add an editor</h3><p class="note">They'll be asked to choose their own password the first time they sign in.</p>
+    <div class="st-top"><a class="btn ghost" href="#">← Lessons</a><span class="sp"></span>${plat ? '<a class="btn ghost" href="#tenants">Tenants</a>' : ''}</div>
+    <h1>Users</h1><p class="sub">${plat
+      ? 'Course creators edit their tenant’s lessons. Tenant admins view lessons and stats, publish, and manage their tenant’s users. Platform admins see everything.'
+      : 'Course creators can create, edit and publish lessons. Admins can view lessons and stats, publish them, and manage users.'}</p>
+    ${plat && !tenants.length ? '<div class="panel"><p class="note" style="margin:0">Create a tenant first on the <a href="#tenants">Tenants</a> page, then add its users here.</p></div>' : ''}
+    <form class="panel form" id="addF"><h3>Add a user</h3><p class="note">They'll be asked to choose their own password the first time they sign in. Usernames must be unique, so use something like <span class="mono">name@company</span>.</p>
       <div class="grid3">
-        <label class="fld"><span>Username</span><input class="in" id="au" required autocapitalize="none" spellcheck="false" placeholder="e.g. sam"></label>
+        <label class="fld"><span>Username</span><input class="in" id="au" required autocapitalize="none" spellcheck="false" placeholder="e.g. sam@acme"></label>
         <label class="fld"><span>Display name</span><input class="in" id="an" placeholder="e.g. Sam Smith"></label>
         <label class="fld"><span>Temporary password</span><div class="frow2"><input class="in mono" id="ap" required></div></label>
+        <label class="fld"><span>Role</span><select class="in" id="ar">${roleOpts('creator')}</select></label>
+        ${plat ? `<label class="fld" id="atW"><span>Tenant</span><select class="in" id="at"><option value="">Choose…</option>${tenantOptions(tenants, (() => { try { return localStorage.getItem('tapula_tenant') || ''; } catch (e) { return ''; } })())}</select></label>` : ''}
       </div>
-      <div class="row" style="margin-top:14px"><button class="btn primary">Add editor</button></div><div class="form-msg" id="addMsg"></div></form>
+      <div class="row" style="margin-top:14px"><button class="btn primary">Add user</button></div><div class="form-msg" id="addMsg"></div></form>
     <div class="panel"><h3>Accounts</h3><div style="overflow-x:auto"><table class="recent users" id="ut"></table></div></div>
   </div>`);
+  wireUserMenu();
   $('#ap').value = genPassword();
+  const syncTenant = () => { const w = $('#atW'); if (w) w.hidden = $('#ar').value === 'platform'; };
+  $('#ar').addEventListener('change', syncTenant); syncTenant();
   $('#addF').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pw = $('#ap').value, un = $('#au').value.trim().toLowerCase();
+    const pw = $('#ap').value, un = $('#au').value.trim().toLowerCase(), role = $('#ar').value;
+    const body = { username: un, name: $('#an').value, password: pw, role };
+    if (plat && role !== 'platform') body.tenantId = $('#at').value;
     try {
-      await api('POST', '/api/users', { username: un, name: $('#an').value, password: pw });
+      await api('POST', '/api/users', body);
       formMsg($('#addMsg'), `Added ${un}. Send them their username and temporary password: ${pw}`, true);
       $('#au').value = ''; $('#an').value = ''; $('#ap').value = genPassword();
       load();
@@ -216,22 +253,46 @@ async function showUsers() {
 
   async function load() {
     let users;
-    try { users = await api('GET', '/api/users'); } catch (x) { $('#ut').innerHTML = `<tr><td>${esc(x.message)}</td></tr>`; return; }
+    try { users = await api('GET', '/api/users'); } catch (x) { const t = $('#ut'); if (t) t.innerHTML = `<tr><td>${esc(x.message)}</td></tr>`; return; }
     const t = $('#ut'); if (!t) return;
-    t.innerHTML = '<thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead><tbody></tbody>';
+    t.innerHTML = `<thead><tr><th>Username</th><th>Name</th>${plat ? '<th>Tenant</th>' : ''}<th>Role</th><th>Status</th><th>Last sign-in</th><th></th></tr></thead><tbody></tbody>`;
     const tb = t.querySelector('tbody');
     users.forEach((u) => {
       const self = u.id === config.me.id;
       const tr = document.createElement('tr');
       const status = u.disabled ? '<span class="badge">Disabled</span>' : u.mustChange ? '<span class="badge warn">Awaiting first sign-in</span>' : '<span class="badge live">Active</span>';
-      tr.innerHTML = `<td class="mono">${esc(u.username)}${self ? ' <span class="muted">(you)</span>' : ''}</td><td></td><td>${u.role === 'admin' ? 'Admin' : 'Editor'}</td><td>${status}</td><td>${u.lastLogin ? esc(ago(u.lastLogin)) : '<span class="muted">never</span>'}</td><td class="acts-cell"></td>`;
-      tr.children[1].textContent = u.name || '';
+      tr.innerHTML = `<td class="mono">${esc(u.username)}${self ? ' <span class="muted">(you)</span>' : ''}</td><td class="nm"></td>${plat ? '<td class="tn"></td>' : ''}<td class="rl"></td><td class="stc">${status}</td><td>${u.lastLogin ? esc(ago(u.lastLogin)) : '<span class="muted">never</span>'}</td><td class="acts-cell"></td>`;
+      tr.querySelector('.nm').textContent = u.name || '';
+      const rl = tr.querySelector('.rl'), tn = tr.querySelector('.tn');
+      if (self) {
+        rl.textContent = roleLabel(u.role);
+        if (tn) tn.textContent = u.tenantName || '—';
+      } else {
+        // role (and, for platform admins, tenant) can be changed in place; the user is signed out when it changes
+        const rs = document.createElement('select'); rs.className = 'in'; rs.innerHTML = roleOpts(u.role);
+        rl.appendChild(rs);
+        let ts = null;
+        if (tn) {
+          ts = document.createElement('select'); ts.className = 'in';
+          ts.innerHTML = `<option value="">—</option>${tenantOptions(tenants, u.tenantId)}`;
+          ts.hidden = u.role === 'platform';
+          tn.appendChild(ts);
+        }
+        const change = async () => {
+          const body = { role: rs.value };
+          if (ts) { ts.hidden = rs.value === 'platform'; if (rs.value !== 'platform') { if (!ts.value) return; body.tenantId = ts.value; } }
+          try { await api('PATCH', '/api/users/' + u.id, body); showNote(tr, `${u.username} is now ${roleLabel(rs.value).toLowerCase()}${ts && rs.value !== 'platform' ? ' in ' + ts.options[ts.selectedIndex].text : ''}. They'll need to sign in again.`); }
+          catch (x) { showNote(tr, x.message); load(); }
+        };
+        rs.addEventListener('change', change);
+        if (ts) ts.addEventListener('change', change);
+      }
       const cell = tr.querySelector('.acts-cell');
       if (!self) {
         const reset = document.createElement('button'); reset.className = 'btn sm'; reset.textContent = 'Reset password';
         reset.addEventListener('click', async () => {
           const pw = genPassword();
-          try { await api('POST', `/api/users/${u.id}/password`, { password: pw }); showNote(tr, `New temporary password for ${u.username}: `, pw); tr.children[3].innerHTML = '<span class="badge warn">Awaiting first sign-in</span>'; }
+          try { await api('POST', `/api/users/${u.id}/password`, { password: pw }); showNote(tr, `New temporary password for ${u.username}: `, pw); tr.querySelector('.stc').innerHTML = '<span class="badge warn">Awaiting first sign-in</span>'; }
           catch (x) { showNote(tr, x.message); }
         });
         const dis = document.createElement('button'); dis.className = 'btn sm ghost'; dis.textContent = u.disabled ? 'Enable' : 'Disable';
@@ -248,45 +309,184 @@ async function showUsers() {
   function showNote(tr, text, code) {
     const old = tr.nextElementSibling; if (old && old.classList.contains('note-row')) old.remove();
     const nr = document.createElement('tr'); nr.className = 'note-row';
-    nr.innerHTML = '<td colspan="6"></td>';
+    nr.innerHTML = `<td colspan="${plat ? 7 : 6}"></td>`;
     nr.firstChild.textContent = text;
     if (code) { const c = document.createElement('code'); c.textContent = code; nr.firstChild.appendChild(c); }
     tr.after(nr);
   }
 }
 
+/* ---------------- tenants (platform admins only) ---------------- */
+async function showTenants() {
+  shell(`<div class="st">
+    <div class="st-top"><a class="btn ghost" href="#">← Lessons</a><span class="sp"></span><a class="btn ghost" href="#users">Users</a></div>
+    <h1>Tenants</h1><p class="sub">Each tenant is a client or brand with its own lessons and users. Tenant users only ever see their own tenant.</p>
+    <form class="panel form" id="addT"><h3>Add a tenant</h3>
+      <div class="frow2"><input class="in" id="tn" maxlength="80" required placeholder="e.g. Acme Tyres"><button class="btn primary">Add tenant</button></div>
+      <div class="form-msg" id="addTMsg"></div></form>
+    <div class="panel"><h3>All tenants</h3><p class="note">Disabling a tenant signs its users out, stops them signing in, and takes its lesson links offline. Nothing is deleted.</p>
+      <div style="overflow-x:auto"><table class="recent users" id="tt"></table></div></div>
+  </div>`);
+  $('#addT').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/api/tenants', { name: $('#tn').value }); $('#tn').value = ''; formMsg($('#addTMsg'), 'Tenant added. Now add its users on the Users page.', true); load(); }
+    catch (x) { formMsg($('#addTMsg'), x.message); }
+  });
+  load();
+
+  async function load() {
+    let list;
+    try { list = await getTenants(true); } catch (x) { const t = $('#tt'); if (t) t.innerHTML = `<tr><td>${esc(x.message)}</td></tr>`; return; }
+    const t = $('#tt'); if (!t) return;
+    if (!list.length) { t.innerHTML = '<tr><td class="muted">No tenants yet.</td></tr>'; return; }
+    t.innerHTML = '<thead><tr><th>Name</th><th>Lessons</th><th>Users</th><th>Status</th><th>Created</th><th></th></tr></thead><tbody></tbody>';
+    const tb = t.querySelector('tbody');
+    list.forEach((tn) => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td></td><td>${tn.lessons}</td><td>${tn.users}</td><td>${tn.disabled ? '<span class="badge">Disabled</span>' : '<span class="badge live">Active</span>'}</td><td>${esc(ago(tn.createdAt))}</td><td class="acts-cell"></td>`;
+      const nameIn = document.createElement('input'); nameIn.className = 'in'; nameIn.value = tn.name; nameIn.maxLength = 80;
+      nameIn.addEventListener('change', async () => { try { await api('PATCH', '/api/tenants/' + tn.id, { name: nameIn.value }); tenantsCache = null; note(tr, 'Renamed.'); } catch (x) { note(tr, x.message); nameIn.value = tn.name; } });
+      tr.firstChild.appendChild(nameIn);
+      const cell = tr.querySelector('.acts-cell');
+      const view = document.createElement('a'); view.className = 'btn sm'; view.textContent = 'Lessons'; view.href = '#';
+      view.addEventListener('click', () => { try { localStorage.setItem('tapula_tenant', tn.id); } catch (e) {} });
+      const dis = document.createElement('button'); dis.className = 'btn sm ghost'; dis.textContent = tn.disabled ? 'Enable' : 'Disable';
+      dis.addEventListener('click', async () => { try { await api('PATCH', '/api/tenants/' + tn.id, { disabled: !tn.disabled }); load(); } catch (x) { note(tr, x.message); } });
+      const del = document.createElement('button'); del.className = 'btn sm ghost danger'; del.textContent = 'Delete…';
+      del.addEventListener('click', () => {
+        const nr = note(tr, '');
+        const td = nr.firstChild;
+        td.innerHTML = `This permanently deletes ${tn.lessons} lesson${tn.lessons === 1 ? '' : 's'}, their stats and ${tn.users} user${tn.users === 1 ? '' : 's'}. Type <b></b> to confirm: <span class="frow2" style="display:inline-flex;margin-top:6px"><input class="in"><button class="btn sm ghost danger">Delete tenant</button></span>`;
+        td.querySelector('b').textContent = tn.name;
+        const inp = td.querySelector('input');
+        td.querySelector('button').addEventListener('click', async () => {
+          try { await api('DELETE', '/api/tenants/' + tn.id, { confirm: inp.value }); tenantsCache = null; load(); }
+          catch (x) { td.append(' ' + x.message); }
+        });
+        inp.focus();
+      });
+      cell.append(view, dis, del);
+      tb.appendChild(tr);
+    });
+  }
+  function note(tr, text) {
+    const old = tr.nextElementSibling; if (old && old.classList.contains('note-row')) old.remove();
+    const nr = document.createElement('tr'); nr.className = 'note-row';
+    nr.innerHTML = '<td colspan="6"></td>';
+    nr.firstChild.textContent = text;
+    tr.after(nr);
+    return nr;
+  }
+}
+
 /* ---------------- library ---------------- */
+const TENANT_KEY = 'tapula_tenant'; // platform admins: tenant filter on the library
+function tenantFilter() { try { return localStorage.getItem(TENANT_KEY) || ''; } catch (e) { return ''; } }
+function setTenantFilter(v) { try { localStorage.setItem(TENANT_KEY, v); } catch (e) {} }
 async function showHome() {
+  const plat = isPlat(), edit = canEditRole();
   shell(`<div class="home">
     <header class="top"><div class="brand"><span class="logo"></span>Tapula</div>
-      <div class="row">${userMenu()}<button class="btn primary" id="new">+ New lesson</button></div></header>
-    <section class="intro"><h1>Your lessons</h1><p>Build bite-size lessons from cards of text, images, video and quick quizzes. Publish one and anyone with the link can swipe through it, no sign-in needed.</p></section>
+      <div class="row">${userMenu()}${edit ? '<button class="btn primary" id="new">+ New lesson</button>' : ''}</div></header>
+    <section class="intro"><h1>${plat ? 'All lessons' : 'Your lessons'}</h1><p>${edit
+      ? 'Build bite-size lessons from cards of text, images, video and quick quizzes. Publish one and anyone with the link can swipe through it, no sign-in needed.'
+      : 'Preview your lessons, see how learners are getting on, and choose which lessons are live.'}</p>
+      ${plat ? '<div class="row tfilter"><label for="tf">Tenant</label><select class="in" id="tf"><option value="">All tenants</option></select></div>' : ''}</section>
     <div id="list" class="grid"><div class="muted">Loading lessons…</div></div>
+    <div class="modal" id="modal" hidden></div>
   </div>`);
-  $('#new').addEventListener('click', createLesson);
+  if (edit) $('#new').addEventListener('click', createLesson);
   wireUserMenu();
-  let list;
-  try { list = await api('GET', '/api/courses'); } catch (e) { $('#list').innerHTML = `<div class="muted">Couldn’t load lessons: ${esc(e.message)}</div>`; return; }
+  let list, tenants = [];
+  try { [list, tenants] = await Promise.all([api('GET', '/api/courses'), getTenants(true)]); }
+  catch (e) { const l = $('#list'); if (l) l.innerHTML = `<div class="muted">Couldn’t load lessons: ${esc(e.message)}</div>`; return; }
   const box = $('#list');
   if (!box) return;
-  if (!list.length) {
-    box.innerHTML = '<div class="empty"><p>No lessons yet.</p><button class="btn primary">Create your first lesson</button></div>';
-    box.querySelector('button').addEventListener('click', createLesson); return;
+  const tf = $('#tf');
+  if (tf) {
+    if (!tenants.some((t) => t.id === tenantFilter())) setTenantFilter('');
+    tf.insertAdjacentHTML('beforeend', tenantOptions(tenants, tenantFilter()));
+    tf.addEventListener('change', () => { setTenantFilter(tf.value); paint(); });
   }
-  box.innerHTML = '';
-  list.forEach((c) => {
+  paint();
+
+  function paint() {
+    const f = plat ? tenantFilter() : '';
+    const shown = f ? list.filter((c) => c.tenantId === f) : list;
+    if (!shown.length) {
+      box.innerHTML = edit ? '<div class="empty"><p>No lessons yet.</p><button class="btn primary">Create your first lesson</button></div>' : '<div class="empty"><p>No lessons yet.</p></div>';
+      const b = box.querySelector('button'); if (b) b.addEventListener('click', createLesson);
+      return;
+    }
+    box.innerHTML = '';
+    shown.forEach((c) => box.appendChild(lessonTile(c)));
+  }
+
+  function lessonTile(c) {
     const el = document.createElement('div'); el.className = 'lesson';
     const rate = c.viewers ? Math.round(c.completed / c.viewers * 100) : 0;
+    const acts = edit
+      ? `<a class="btn" href="#edit-${c.id}">Edit</a><a class="btn ghost" href="#stats-${c.id}">Stats</a><span class="sp"></span>${plat ? '<button class="btn ghost" data-a="move" title="Move to another tenant">⇄</button>' : ''}<button class="btn ghost" data-a="dup" title="Duplicate">⧉</button><button class="btn ghost danger" data-a="del">Delete</button>`
+      : `<a class="btn" href="/l/${c.id}?preview" target="_blank" rel="noopener">▶ Preview</a><a class="btn ghost" href="#stats-${c.id}">Stats</a><span class="sp"></span><button class="btn ghost" data-a="pub"></button><button class="btn ghost" data-a="link" title="Copy the lesson link">Link</button><button class="btn ghost" data-a="exp" title="Download as a standalone HTML file">⤓</button>`;
     el.innerHTML = `<div class="cover"><span class="badge ${c.published ? 'live' : ''}">${c.published ? 'Live' : 'Draft'}</span></div>
-      <div class="meta"><h3></h3><p>${c.cardCount} card${c.cardCount === 1 ? '' : 's'} · edited ${esc(ago(c.updatedAt))}${c.updatedBy ? ' by ' + esc(c.updatedBy) : ''}</p>
+      <div class="meta"><h3></h3>${plat ? '<p class="tname"></p>' : ''}<p>${c.cardCount} card${c.cardCount === 1 ? '' : 's'} · edited ${esc(ago(c.updatedAt))}${c.updatedBy ? ' by ' + esc(c.updatedBy) : ''}</p>
       <div class="stats-line"><span><b>${c.viewers}</b> viewer${c.viewers === 1 ? '' : 's'}</span><span><b>${rate}%</b> completed</span></div></div>
-      <div class="acts"><a class="btn" href="#edit-${c.id}">Edit</a><a class="btn ghost" href="#stats-${c.id}">Stats</a><span class="sp"></span><button class="btn ghost" data-a="dup" title="Duplicate">⧉</button><button class="btn ghost danger" data-a="del">Delete</button></div>`;
+      <div class="acts">${acts}</div>`;
     el.querySelector('h3').textContent = c.title || 'Untitled lesson';
+    const tn = el.querySelector('.tname'); if (tn) tn.textContent = (c.tenantName || 'No tenant') + (c.tenantDisabled ? ' (disabled)' : '');
     el.querySelector('.cover').appendChild(thumb(c.firstCard, c.accent, 120, c.variables));
-    el.querySelector('[data-a=dup]').addEventListener('click', async () => { try { const r = await api('POST', `/api/courses/${c.id}/duplicate`); location.hash = 'edit-' + r.id; } catch (e) { alertMsg(e.message); } });
-    twoStep(el.querySelector('[data-a=del]'), 'Delete', async () => { try { await api('DELETE', '/api/courses/' + c.id); el.remove(); } catch (e) { alertMsg(e.message); } });
-    box.appendChild(el);
-  });
+    const on = (a, fn) => { const b = el.querySelector(`[data-a=${a}]`); if (b) b.addEventListener('click', fn); return b; };
+    on('dup', async () => { try { const r = await api('POST', `/api/courses/${c.id}/duplicate`); location.hash = 'edit-' + r.id; } catch (e) { alertMsg(e.message); } });
+    const del = el.querySelector('[data-a=del]');
+    if (del) twoStep(del, 'Delete', async () => { try { await api('DELETE', '/api/courses/' + c.id); list = list.filter((x) => x !== c); el.remove(); } catch (e) { alertMsg(e.message); } });
+    on('move', () => pickTenant('Move lesson to…', 'Move', c.tenantId, async (tid) => {
+      const r = await api('POST', `/api/courses/${c.id}/move`, { tenantId: tid });
+      c.tenantId = r.tenantId; c.tenantName = r.tenantName; paint();
+    }));
+    const pub = el.querySelector('[data-a=pub]');
+    if (pub) {
+      const label = () => { pub.textContent = c.published ? 'Unpublish' : 'Publish'; pub.title = c.published ? 'Take the link offline' : 'Make the link work for learners'; };
+      label();
+      pub.addEventListener('click', async () => {
+        pub.disabled = true;
+        try { await api('POST', `/api/courses/${c.id}/publish`, { published: !c.published }); c.published = !c.published; el.replaceWith(lessonTile(c)); }
+        catch (e) { pub.disabled = false; alertMsg(e.message); }
+      });
+    }
+    on('link', (e) => {
+      const b = e.currentTarget;
+      (navigator.clipboard ? navigator.clipboard.writeText(lessonUrl(c.id)) : Promise.reject())
+        .then(() => { b.textContent = 'Copied ✓'; }, () => { alertMsg('Lesson link: ' + lessonUrl(c.id)); })
+        .finally(() => setTimeout(() => { b.textContent = 'Link'; }, 2500));
+      if (!c.published) alertMsg('Note: this lesson is a draft, so the link won’t work until it’s published.');
+    });
+    on('exp', async (e) => {
+      const b = e.currentTarget;
+      try { await exportCourse(await api('GET', '/api/courses/' + c.id), b, null, '⤓'); } catch (x) { alertMsg(x.message); }
+    });
+    return el;
+  }
+}
+// Small dialog on the library page: choose a tenant, then run fn(tenantId).
+function pickTenant(title, action, current, fn) {
+  const modal = $('#modal'); if (!modal) return;
+  getTenants().then((tenants) => {
+    modal.innerHTML = `<div class="dlg" role="dialog" aria-modal="true"><h2></h2>
+      ${tenants.length ? `<select class="in" id="pt">${tenantOptions(tenants, current)}</select>` : '<p>No tenants yet. <a href="#tenants">Create one first.</a></p>'}
+      <div class="form-msg" id="ptMsg"></div>
+      <div class="dlg-a"><button class="btn" id="ptC">Cancel</button>${tenants.length ? '<button class="btn primary" id="ptG"></button>' : ''}</div></div>`;
+    modal.querySelector('h2').textContent = title;
+    const go = modal.querySelector('#ptG'); if (go) go.textContent = action;
+    modal.hidden = false;
+    const close = () => { modal.hidden = true; modal.innerHTML = ''; };
+    modal.querySelector('#ptC').addEventListener('click', close);
+    modal.onclick = (e) => { if (e.target === modal) close(); };
+    if (go) go.addEventListener('click', async () => {
+      go.disabled = true;
+      try { await fn(modal.querySelector('#pt').value); close(); }
+      catch (x) { go.disabled = false; formMsg(modal.querySelector('#ptMsg'), x.message); }
+    });
+  }, (x) => alertMsg(x.message));
 }
 function alertMsg(text) {
   const s = $('#status');
@@ -294,8 +494,12 @@ function alertMsg(text) {
   const l = $('#list'); if (l) l.insertAdjacentHTML('afterbegin', `<div class="muted" style="grid-column:1/-1;color:#c0392b">${esc(text)}</div>`);
 }
 async function createLesson() {
-  try { const r = await api('POST', '/api/courses'); location.hash = 'edit-' + r.id; }
-  catch (e) { alertMsg('Couldn’t create a lesson: ' + e.message); }
+  const make = async (tenantId) => { const r = await api('POST', '/api/courses', tenantId ? { tenantId } : {}); location.hash = 'edit-' + r.id; };
+  if (!isPlat()) { try { await make(); } catch (e) { alertMsg('Couldn’t create a lesson: ' + e.message); } return; }
+  // platform admins: use the tenant filter, or ask
+  const f = tenantFilter();
+  if (f) { try { await make(f); } catch (e) { alertMsg('Couldn’t create a lesson: ' + e.message); } return; }
+  pickTenant('New lesson for…', 'Create lesson', '', make);
 }
 
 /* ---------------- editor ---------------- */
@@ -322,6 +526,7 @@ async function showEditor(cid) {
   </div>`);
 
   let course = null, sel = 0, dirty = false, saving = false, timer = null, alive = true;
+  editingCourse = cid;
   const statusEl = $('#status');
   const setStatus = (s, cls) => { statusEl.textContent = s; statusEl.className = 'status ' + (cls || ''); };
 
@@ -341,7 +546,7 @@ async function showEditor(cid) {
   }
   const onUnload = (e) => { if (dirty || saving) { flush(); e.preventDefault(); e.returnValue = ''; } };
   window.addEventListener('beforeunload', onUnload);
-  cleanup = () => { alive = false; window.removeEventListener('beforeunload', onUnload); if (dirty) flush(); };
+  cleanup = () => { alive = false; editingCourse = null; window.removeEventListener('beforeunload', onUnload); if (dirty) flush(); };
 
   try { course = await api('GET', '/api/courses/' + cid); }
   catch (e) { return message('Lesson not found', esc(e.message) + ' <a href="#">Back to lessons</a>'); }
@@ -392,7 +597,7 @@ async function showEditor(cid) {
   $('#sPrev').addEventListener('click', () => { if (sel > 0) { sel--; renderAll(); } });
   $('#sNext').addEventListener('click', () => { if (sel < course.cards.length - 1) { sel++; renderAll(); } });
   $('#share').addEventListener('click', openShare);
-  $('#export').addEventListener('click', (e) => exportHtml(e.currentTarget));
+  $('#export').addEventListener('click', (e) => exportCourse(course, e.currentTarget, flush));
   // shrink the phone preview to fit short windows (never larger than real size)
   const stageEl = $('.stage');
   const fitPhone = () => {
@@ -952,7 +1157,7 @@ async function showEditor(cid) {
       busy = true; paint();
       const key = audioKey(b);
       try {
-        const r = await ttsAudio('/api/tts/generate', { text: b.script, voice: b.voice, speed: b.speed || 1 });
+        const r = await ttsAudio('/api/tts/generate', { text: b.script, voice: b.voice, speed: b.speed || 1, course: editingCourse });
         const j = await r.json();
         b.asset = j.id; b.genKey = key; busy = false; live(); paint();
       } catch (e) { busy = false; paint(); state.className = 'sp-state err'; state.textContent = e.message; }
@@ -1077,49 +1282,52 @@ async function showEditor(cid) {
         .catch(() => { inp.focus(); inp.select(); cp.textContent = 'Press Ctrl+C'; });
     });
   }
+}
 
-  async function exportHtml(btn) {
-    const lbl = 'Export HTML';
-    const done = (t) => { btn.textContent = t; btn.disabled = false; setTimeout(() => { btn.textContent = lbl; }, 2500); };
-    btn.disabled = true; btn.textContent = 'Packing…';
-    try {
-      await flush();
-      const ids = [...new Set([...course.cards.map((c) => c.image).filter(Boolean), ...course.cards.flatMap((c) => c.blocks).filter((b) => (b.type === 'image' || b.type === 'video' || b.type === 'audio') && b.asset).map((b) => b.asset)])];
-      const M = {};
-      for (const id of ids) {
-        const r = await fetch(media(id)); if (!r.ok) throw new Error('media');
-        const bl = await r.blob();
-        M[id] = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(bl); });
-      }
-      const [css, js] = await Promise.all([fetch('/static/player.css').then((r) => r.text()), fetch('/static/player.js').then((r) => r.text())]);
-      const safe = (o) => JSON.stringify(o).replace(/</g, '\\u003c').split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
-      const SC = '</' + 'script>';
-      const data = { title: course.title, accent: course.accent, cards: course.cards, variables: course.variables };
-      const html = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' + esc(course.title || 'Lesson') + '</title>'
-        + '<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">'
-        + '<style>html,body{margin:0;height:100%;background:#0d0c10}' + css + '</style></head><body><div id="r"></div>'
-        + '<script>' + js + SC
-        + '<script>var C=' + safe(data) + ',M=' + safe(M) + ';TapPlayer.play(document.getElementById("r"),C,{media:function(id){return M[id]||"";}});' + SC
-        + '</body></html>';
-      const fname = ((course.title || 'lesson').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'lesson') + '.html';
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' })); a.download = fname;
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      done('Exported ✓');
-    } catch (e) { done('Export failed'); }
-  }
+/* ---------------- export (standalone HTML) ---------------- */
+async function exportCourse(course, btn, before, lbl) {
+  lbl = lbl || 'Export HTML';
+  const done = (t) => { btn.textContent = t; btn.disabled = false; setTimeout(() => { btn.textContent = lbl; }, 2500); };
+  btn.disabled = true; btn.textContent = 'Packing…';
+  try {
+    if (before) await before();
+    const ids = [...new Set([...course.cards.map((c) => c.image).filter(Boolean), ...course.cards.flatMap((c) => c.blocks).filter((b) => (b.type === 'image' || b.type === 'video' || b.type === 'audio') && b.asset).map((b) => b.asset)])];
+    const M = {};
+    for (const id of ids) {
+      const r = await fetch(media(id)); if (!r.ok) throw new Error('media');
+      const bl = await r.blob();
+      M[id] = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(bl); });
+    }
+    const [css, js] = await Promise.all([fetch('/static/player.css').then((r) => r.text()), fetch('/static/player.js').then((r) => r.text())]);
+    const safe = (o) => JSON.stringify(o).replace(/</g, '\\u003c').split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
+    const SC = '</' + 'script>';
+    const data = { title: course.title, accent: course.accent, cards: course.cards, variables: course.variables };
+    const html = '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>' + esc(course.title || 'Lesson') + '</title>'
+      + '<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">'
+      + '<style>html,body{margin:0;height:100%;background:#0d0c10}' + css + '</style></head><body><div id="r"></div>'
+      + '<script>' + js + SC
+      + '<script>var C=' + safe(data) + ',M=' + safe(M) + ';TapPlayer.play(document.getElementById("r"),C,{media:function(id){return M[id]||"";}});' + SC
+      + '</body></html>';
+    const fname = ((course.title || 'lesson').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'lesson') + '.html';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' })); a.download = fname;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    done('Exported ✓');
+  } catch (e) { done('Export failed'); }
 }
 
 /* ---------------- stats ---------------- */
 async function showStats(cid) {
+  const edit = canEditRole();
   shell(`<div class="st"><div class="st-top"><a class="btn ghost" href="#">← Lessons</a><span class="sp"></span>
-    <a class="btn ghost" href="#edit-${cid}">Edit lesson</a><button class="btn ghost" id="refresh">Refresh</button><button class="btn ghost danger" id="reset">Reset stats</button></div>
+    <a class="btn ghost" href="/l/${cid}?preview" target="_blank" rel="noopener">▶ Preview</a>
+    ${edit ? `<a class="btn ghost" href="#edit-${cid}">Edit lesson</a>` : ''}<button class="btn ghost" id="refresh">Refresh</button>${edit ? '<button class="btn ghost danger" id="reset">Reset stats</button>' : ''}</div>
     <div id="body"><p class="muted" style="margin-top:30px">Loading stats…</p></div></div>`);
   let alive = true;
   cleanup = () => { alive = false; };
   $('#refresh').addEventListener('click', load);
-  twoStep($('#reset'), 'Reset stats', async () => { try { await api('POST', `/api/courses/${cid}/stats/reset`); load(); } catch (e) { alert(e.message); } });
+  if (edit) twoStep($('#reset'), 'Reset stats', async () => { try { await api('POST', `/api/courses/${cid}/stats/reset`); load(); } catch (e) { alert(e.message); } });
   load();
 
   async function load() {

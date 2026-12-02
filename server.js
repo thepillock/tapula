@@ -120,10 +120,47 @@ for (const col of ['created_by', 'updated_by']) {
   try { db.exec(`ALTER TABLE courses ADD COLUMN ${col} TEXT`); } catch { /* already there */ }
 }
 
+// ---------------------------------------------------------------- tenants (multi-tenancy)
+// Roles: 'platform' (sees everything, tenant_id NULL), 'tenant_admin' (view, publish, users), 'creator' (edit lessons).
+db.exec(`
+  CREATE TABLE IF NOT EXISTS tenants (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    disabled INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+`);
+for (const [table, col] of [['users', 'tenant_id'], ['courses', 'tenant_id'], ['media', 'tenant_id']]) {
+  try { db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT`); } catch { /* already there */ }
+}
+db.exec(`
+  CREATE INDEX IF NOT EXISTS courses_tenant ON courses(tenant_id);
+  CREATE INDEX IF NOT EXISTS users_tenant ON users(tenant_id);
+`);
+(function migrateToTenants() {
+  // Old single-tenant data: admin -> platform admin; editors and lessons go into one default tenant.
+  db.exec("UPDATE users SET role = 'platform', tenant_id = NULL WHERE role = 'admin'");
+  const orphans = db.prepare("SELECT (SELECT COUNT(*) FROM users WHERE role = 'editor' OR (role != 'platform' AND tenant_id IS NULL)) + (SELECT COUNT(*) FROM courses WHERE tenant_id IS NULL) AS n").get().n;
+  if (!orphans) return;
+  let t = db.prepare('SELECT id FROM tenants ORDER BY created_at LIMIT 1').get();
+  if (!t) {
+    t = { id: crypto.randomBytes(8).toString('hex') };
+    db.prepare('INSERT INTO tenants (id, name, disabled, created_at) VALUES (?, ?, 0, ?)').run(t.id, 'Default', Date.now());
+    console.log('Created tenant "Default" for existing lessons and editors.');
+  }
+  db.prepare("UPDATE users SET role = 'creator', tenant_id = ? WHERE role = 'editor'").run(t.id);
+  db.prepare("UPDATE users SET tenant_id = ? WHERE role != 'platform' AND tenant_id IS NULL").run(t.id);
+  db.prepare('UPDATE courses SET tenant_id = ? WHERE tenant_id IS NULL').run(t.id);
+  db.prepare("UPDATE media SET tenant_id = ? WHERE tenant_id IS NULL").run(t.id);
+})();
+
 const q = {
-  listCourses: db.prepare('SELECT id, data, published, created_at, updated_at, created_by, updated_by FROM courses ORDER BY updated_at DESC'),
-  getCourse: db.prepare('SELECT id, data, published, created_at, updated_at, created_by, updated_by FROM courses WHERE id = ?'),
-  insertCourse: db.prepare('INSERT INTO courses (id, data, published, created_at, updated_at, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  listCourses: db.prepare('SELECT id, data, published, created_at, updated_at, created_by, updated_by, tenant_id FROM courses ORDER BY updated_at DESC'),
+  listTenantCourses: db.prepare('SELECT id, data, published, created_at, updated_at, created_by, updated_by, tenant_id FROM courses WHERE tenant_id = ? ORDER BY updated_at DESC'),
+  getCourse: db.prepare(`SELECT c.id, c.data, c.published, c.created_at, c.updated_at, c.created_by, c.updated_by, c.tenant_id, COALESCE(t.disabled, 0) AS tenant_disabled
+                         FROM courses c LEFT JOIN tenants t ON t.id = c.tenant_id WHERE c.id = ?`),
+  insertCourse: db.prepare('INSERT INTO courses (id, data, published, created_at, updated_at, created_by, updated_by, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+  moveCourse: db.prepare('UPDATE courses SET tenant_id = ?, updated_at = ? WHERE id = ?'),
   updateCourse: db.prepare('UPDATE courses SET data = ?, updated_at = ?, updated_by = ? WHERE id = ?'),
   publishCourse: db.prepare('UPDATE courses SET published = ?, updated_at = ? WHERE id = ?'),
   deleteCourse: db.prepare('DELETE FROM courses WHERE id = ?'),
@@ -138,8 +175,9 @@ const q = {
   statListens: db.prepare('SELECT block_id, COUNT(*) AS n, AVG(pct) AS avg, SUM(pct >= 90) AS done FROM listens WHERE course_id = ? GROUP BY block_id'),
   summary: db.prepare(`SELECT course_id, COUNT(*) AS viewers, SUM(completed_at IS NOT NULL) AS completed
                        FROM views GROUP BY course_id`),
-  insertMedia: db.prepare('INSERT INTO media (id, mime, size, created_at) VALUES (?, ?, ?, ?)'),
-  getMedia: db.prepare('SELECT id, mime, size FROM media WHERE id = ?'),
+  insertMedia: db.prepare('INSERT INTO media (id, mime, size, created_at, tenant_id) VALUES (?, ?, ?, ?, ?)'),
+  getMedia: db.prepare('SELECT id, mime, size, tenant_id FROM media WHERE id = ?'),
+  setMediaTenant: db.prepare('UPDATE media SET tenant_id = ? WHERE id = ?'),
   allMedia: db.prepare('SELECT id, created_at FROM media'),
   deleteMedia: db.prepare('DELETE FROM media WHERE id = ?'),
   viewStart: db.prepare(`INSERT INTO views (course_id, viewer_id, first_at, last_at, visits, furthest, total)
@@ -155,20 +193,36 @@ const q = {
                             ON CONFLICT(course_id, viewer_id, block_id) DO UPDATE SET choice = excluded.choice, at = excluded.at`),
   statViewers: db.prepare('SELECT viewer_id, first_at, last_at, visits, furthest, total, completed_at FROM views WHERE course_id = ? ORDER BY last_at DESC'),
   countUsers: db.prepare('SELECT COUNT(*) AS n FROM users'),
-  countAdmins: db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND disabled = 0"),
-  listUsers: db.prepare('SELECT id, username, name, role, must_change, disabled, created_at, last_login FROM users ORDER BY role, username'),
-  userNames: db.prepare('SELECT id, username, name FROM users'),
+  countActive: db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = ? AND disabled = 0 AND COALESCE(tenant_id, '') = ? AND id != ?"),
+  listUsers: db.prepare(`SELECT u.id, u.username, u.name, u.role, u.must_change, u.disabled, u.created_at, u.last_login, u.tenant_id, t.name AS tenant_name
+                         FROM users u LEFT JOIN tenants t ON t.id = u.tenant_id ORDER BY t.name, u.role, u.username`),
+  listTenantUsers: db.prepare('SELECT id, username, name, role, must_change, disabled, created_at, last_login, tenant_id FROM users WHERE tenant_id = ? ORDER BY role, username'),
+  userNames: db.prepare('SELECT id, username, name, role FROM users'),
+  setRole: db.prepare('UPDATE users SET role = ?, tenant_id = ? WHERE id = ?'),
+  listTenants: db.prepare(`SELECT t.id, t.name, t.disabled, t.created_at,
+                             (SELECT COUNT(*) FROM users u WHERE u.tenant_id = t.id) AS users,
+                             (SELECT COUNT(*) FROM courses c WHERE c.tenant_id = t.id) AS lessons
+                           FROM tenants t ORDER BY t.name COLLATE NOCASE`),
+  getTenant: db.prepare('SELECT id, name, disabled, created_at FROM tenants WHERE id = ?'),
+  insertTenant: db.prepare('INSERT INTO tenants (id, name, disabled, created_at) VALUES (?, ?, 0, ?)'),
+  renameTenant: db.prepare('UPDATE tenants SET name = ? WHERE id = ?'),
+  setTenantDisabled: db.prepare('UPDATE tenants SET disabled = ? WHERE id = ?'),
+  deleteTenant: db.prepare('DELETE FROM tenants WHERE id = ?'),
+  tenantCourseIds: db.prepare('SELECT id FROM courses WHERE tenant_id = ?'),
+  tenantUserIds: db.prepare('SELECT id FROM users WHERE tenant_id = ?'),
   getUserById: db.prepare('SELECT * FROM users WHERE id = ?'),
   getUserByName: db.prepare('SELECT * FROM users WHERE username = ?'),
-  insertUser: db.prepare('INSERT INTO users (id, username, name, role, pw_hash, must_change, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+  insertUser: db.prepare('INSERT INTO users (id, username, name, role, pw_hash, must_change, created_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
   setPassword: db.prepare('UPDATE users SET pw_hash = ?, must_change = ? WHERE id = ?'),
   setUserName: db.prepare('UPDATE users SET name = ? WHERE id = ?'),
   setDisabled: db.prepare('UPDATE users SET disabled = ? WHERE id = ?'),
   touchLogin: db.prepare('UPDATE users SET last_login = ? WHERE id = ?'),
   deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
   insertSession: db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)'),
-  sessionUser: db.prepare(`SELECT u.id, u.username, u.name, u.role, u.must_change, s.token_hash FROM sessions s
-                           JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0`),
+  sessionUser: db.prepare(`SELECT u.id, u.username, u.name, u.role, u.must_change, u.tenant_id, t.name AS tenant_name, s.token_hash FROM sessions s
+                           JOIN users u ON u.id = s.user_id LEFT JOIN tenants t ON t.id = u.tenant_id
+                           WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled = 0
+                             AND (u.role = 'platform' OR (t.id IS NOT NULL AND t.disabled = 0))`),
   deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
   deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
   deleteOtherSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?'),
@@ -242,7 +296,7 @@ function limited(key, max, windowMs) {
 setInterval(() => { const t = now(); for (const [k, b] of buckets) if (t - b.start > 3600e3) buckets.delete(k); }, 600e3).unref();
 
 // ---------------------------------------------------------------- auth
-const USERNAME_RE = /^[a-z0-9._-]{2,32}$/i;
+const USERNAME_RE = /^[a-z0-9._@-]{2,64}$/i;
 const MIN_PASSWORD = 8;
 async function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
@@ -270,7 +324,7 @@ function currentUser(req) {
   if (req._user !== undefined) return req._user;
   const tok = parseCookies(req).tapula_session;
   const row = tok && /^[A-Za-z0-9_-]{20,100}$/.test(tok) ? q.sessionUser.get(tokenHash(tok), now()) : null;
-  req._user = row ? { id: row.id, username: row.username, name: row.name, role: row.role, mustChange: !!row.must_change, tokenHash: row.token_hash } : null;
+  req._user = row ? { id: row.id, username: row.username, name: row.name, role: row.role, tenantId: row.tenant_id || null, tenantName: row.tenant_name || null, mustChange: !!row.must_change, tokenHash: row.token_hash } : null;
   return req._user;
 }
 function createSession(userId) {
@@ -281,7 +335,17 @@ function createSession(userId) {
 function cookie(req, value, maxAge) {
   return `tapula_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${isHttps(req) ? '; Secure' : ''}`;
 }
-const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, role: u.role, mustChange: !!(u.must_change ?? u.mustChange), disabled: !!u.disabled, createdAt: u.created_at, lastLogin: u.last_login });
+const publicUser = (u) => ({ id: u.id, username: u.username, name: u.name || u.username, role: u.role, tenantId: u.tenant_id ?? u.tenantId ?? null, tenantName: u.tenant_name ?? u.tenantName ?? null, mustChange: !!(u.must_change ?? u.mustChange), disabled: !!u.disabled, createdAt: u.created_at, lastLogin: u.last_login });
+
+// ---------------------------------------------------------------- permissions
+// Anything outside the user's tenant is reported as "not found", so tenants never learn about each other.
+const ROLES = ['platform', 'tenant_admin', 'creator'];
+const isPlatform = (u) => u.role === 'platform';
+const canSeeCourse = (u, row) => isPlatform(u) || (!!u.tenantId && row.tenant_id === u.tenantId);
+const canEditLessons = (u) => isPlatform(u) || u.role === 'creator';
+const canEditCourse = (u, row) => canSeeCourse(u, row) && canEditLessons(u);
+const canManageUsers = (u) => isPlatform(u) || u.role === 'tenant_admin';
+const canSeeUser = (u, target) => isPlatform(u) || (u.role === 'tenant_admin' && !!u.tenantId && target.tenant_id === u.tenantId);
 function checkNewPassword(pw) {
   if (typeof pw !== 'string' || pw.length < MIN_PASSWORD) return `Password must be at least ${MIN_PASSWORD} characters.`;
   if (pw.length > 200) return 'Password is too long.';
@@ -294,7 +358,7 @@ async function bootstrapAdmin() {
     process.exit(1);
   }
   if (!USERNAME_RE.test(ADMIN_USERNAME)) { console.error('ADMIN_USERNAME may only contain letters, numbers, dot, dash and underscore.'); process.exit(1); }
-  q.insertUser.run(rid(12), ADMIN_USERNAME, 'Admin', 'admin', await hashPassword(ADMIN_PASSWORD), 0, now());
+  q.insertUser.run(rid(12), ADMIN_USERNAME, 'Admin', 'platform', await hashPassword(ADMIN_PASSWORD), 0, now(), null);
   console.log(`Created admin account "${ADMIN_USERNAME}". You can remove ADMIN_PASSWORD from the environment now.`);
 }
 
@@ -303,8 +367,20 @@ function rowToCourse(row) {
   const data = JSON.parse(row.data);
   return { id: row.id, published: !!row.published, createdAt: row.created_at, updatedAt: row.updated_at, createdBy: row.created_by || null, updatedBy: row.updated_by || null, ...data };
 }
-function nameMap() {
-  return Object.fromEntries(q.userNames.all().map((u) => [u.id, u.name || u.username]));
+// Tenant users see platform admins as "Platform team" rather than by name.
+function nameMap(viewer) {
+  const hide = !isPlatform(viewer);
+  return Object.fromEntries(q.userNames.all().map((u) => [u.id, hide && u.role === 'platform' ? 'Platform team' : (u.name || u.username)]));
+}
+// Media from another tenant can't be added to a lesson (ids already in the lesson are kept, e.g. after a move).
+function foreignMedia(course, before, tenantId) {
+  const had = mediaIdsIn(before);
+  for (const id of mediaIdsIn(course)) {
+    if (had.has(id) || !ID_RE.test(id)) continue;
+    const m = q.getMedia.get(id);
+    if (m && m.tenant_id && m.tenant_id !== tenantId) return id;
+  }
+  return null;
 }
 function sanitizeCourse(body) {
   const title = String(body.title ?? '').slice(0, 200);
@@ -479,7 +555,7 @@ async function serveMedia(req, res, id) {
   fs.createReadStream(file).pipe(res);
 }
 
-async function handleUpload(req, res) {
+async function handleUpload(req, res, tenantId) {
   const mime = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (!MIME_OK[mime]) return fail(res, 415, 'Unsupported file type. Use PNG, JPG, GIF, WebP, MP4, WebM, MOV, MP3, M4A, WAV or OGG.');
   const declared = Number(req.headers['content-length'] || 0);
@@ -497,7 +573,7 @@ async function handleUpload(req, res) {
     }, fs.createWriteStream(tmp));
     if (!size) throw Object.assign(new Error('empty'), { status: 400 });
     await fsp.rename(tmp, path.join(UPLOADS, id));
-    q.insertMedia.run(id, mime, size, now());
+    q.insertMedia.run(id, mime, size, now(), tenantId || null);
     sendJson(res, 201, { id, url: `/media/${id}`, size, mime });
   } catch (e) {
     await fsp.rm(tmp, { force: true });
@@ -617,8 +693,9 @@ async function route(req, res) {
   let mm;
   if ((mm = /^\/l\/([a-z0-9]+)\/?$/.exec(p)) && m === 'GET') {
     const row = q.getCourse.get(mm[1]);
-    const preview = url.searchParams.has('preview') && !!currentUser(req);
-    if (!row || (!row.published && !preview)) return notFoundPage(res);
+    const viewer = url.searchParams.has('preview') ? currentUser(req) : null;
+    const preview = !!(row && viewer && canSeeCourse(viewer, row));
+    if (!row || (!preview && (!row.published || row.tenant_disabled))) return notFoundPage(res);
     return renderPlayer(req, res, row, preview);
   }
   if (p === '/api/track' && m === 'POST') {
@@ -627,7 +704,7 @@ async function route(req, res) {
     const cid = String(b.c || ''), vid = String(b.v || '');
     if (!ID_RE.test(cid) || !/^[a-z0-9]{8,40}$/.test(vid)) return send(res, 204, '');
     const row = q.getCourse.get(cid);
-    if (!row || !row.published) return send(res, 204, '');
+    if (!row || !row.published || row.tenant_disabled) return send(res, 204, '');
     const t = now();
     const cards = JSON.parse(row.data).cards || [];
     const n = cards.length;
@@ -656,7 +733,8 @@ async function route(req, res) {
     if (limited('l:' + clientIp(req), 10, 15 * 60e3) || limited('lu:' + uname, 10, 15 * 60e3)) return fail(res, 429, 'Too many attempts. Try again in a few minutes.');
     const u = USERNAME_RE.test(uname) ? q.getUserByName.get(uname) : null;
     const ok = u ? await verifyPassword(b.password, u.pw_hash) : (await verifyPassword(b.password, await DUMMY_HASH_P), false);
-    if (!ok || u.disabled) { await new Promise((r) => setTimeout(r, 300)); return fail(res, 401, u && ok && u.disabled ? 'This account is disabled.' : 'Wrong username or password.'); }
+    const off = u && ok && (u.disabled || (u.role !== 'platform' && !(u.tenant_id && q.getTenant.get(u.tenant_id)?.disabled === 0)));
+    if (!ok || off) { await new Promise((r) => setTimeout(r, 300)); return fail(res, 401, off ? 'This account is disabled.' : 'Wrong username or password.'); }
     q.touchLogin.run(now(), u.id);
     return send(res, 200, JSON.stringify({ mustChange: !!u.must_change }), { 'Content-Type': 'application/json', 'Set-Cookie': cookie(req, createSession(u.id), SESSION_DAYS * 86400) });
   }
@@ -698,23 +776,91 @@ async function route(req, res) {
     }
     if (me.mustChange) return sendJson(res, 403, { error: 'Please change your password first.', code: 'must_change' });
 
-    // --- user management (admin only)
+    // --- tenants (platform admins only; others get 404 so the feature stays invisible)
+    if (p === '/api/tenants' || p.startsWith('/api/tenants/')) {
+      if (!isPlatform(me)) return fail(res, 404, 'Not found.');
+      if (p === '/api/tenants' && m === 'GET') return sendJson(res, 200, q.listTenants.all().map((t) => ({ id: t.id, name: t.name, disabled: !!t.disabled, createdAt: t.created_at, users: t.users, lessons: t.lessons })));
+      if (p === '/api/tenants' && m === 'POST') {
+        const b = await readJson(req, 4096);
+        const name = String(b.name || '').trim().slice(0, 80);
+        if (!name) return fail(res, 400, 'Give the tenant a name.');
+        const id = rid(12);
+        q.insertTenant.run(id, name, now());
+        return sendJson(res, 201, { id, name });
+      }
+      const tm = /^\/api\/tenants\/([a-z0-9]+)$/.exec(p);
+      const tenant = tm && q.getTenant.get(tm[1]);
+      if (!tenant) return fail(res, 404, 'Tenant not found.');
+      if (m === 'PATCH') {
+        const b = await readJson(req, 4096);
+        if (typeof b.name === 'string') {
+          const name = b.name.trim().slice(0, 80);
+          if (!name) return fail(res, 400, 'Give the tenant a name.');
+          q.renameTenant.run(name, tenant.id);
+        }
+        if (typeof b.disabled === 'boolean') {
+          q.setTenantDisabled.run(b.disabled ? 1 : 0, tenant.id);
+          if (b.disabled) for (const u of q.tenantUserIds.all(tenant.id)) q.deleteUserSessions.run(u.id);
+        }
+        return send(res, 204, '');
+      }
+      if (m === 'DELETE') {
+        const b = await readJson(req, 4096);
+        if (String(b.confirm || '').trim() !== tenant.name) return fail(res, 400, 'Type the tenant’s name exactly to confirm.');
+        db.exec('BEGIN');
+        try {
+          for (const c of q.tenantCourseIds.all(tenant.id)) { q.deleteCourse.run(c.id); q.deleteViews.run(c.id); q.deleteAnswers.run(c.id); q.deleteListens.run(c.id); q.deleteSeen.run(c.id); }
+          for (const u of q.tenantUserIds.all(tenant.id)) { q.deleteUserSessions.run(u.id); q.deleteUser.run(u.id); }
+          q.deleteTenant.run(tenant.id);
+          db.exec('COMMIT');
+        } catch (e) { db.exec('ROLLBACK'); throw e; }
+        collectGarbageMedia().catch((e) => console.error(e));
+        return send(res, 204, '');
+      }
+      return fail(res, 404, 'Not found.');
+    }
+
+    // --- user management (platform admins: everyone; tenant admins: their own tenant)
     if (p === '/api/users' || p.startsWith('/api/users/')) {
-      if (me.role !== 'admin') return fail(res, 403, 'Only the admin can manage accounts.');
-      if (p === '/api/users' && m === 'GET') return sendJson(res, 200, q.listUsers.all().map(publicUser));
+      if (!canManageUsers(me)) return fail(res, 404, 'Not found.');
+      // Work out the role and tenant asked for, and check this user may hand them out.
+      const pickRole = (b, current) => {
+        const role = b.role === undefined && current ? current.role : String(b.role || 'creator');
+        if (!ROLES.includes(role)) return { error: 'Unknown role.' };
+        if (!isPlatform(me)) {
+          if (role === 'platform') return { error: 'Unknown role.' };
+          return { role, tenantId: me.tenantId };
+        }
+        if (role === 'platform') return { role, tenantId: null };
+        const tenantId = b.tenantId === undefined && current ? current.tenant_id : String(b.tenantId || '');
+        if (!tenantId || !q.getTenant.get(tenantId)) return { error: 'Choose a tenant for this account.' };
+        return { role, tenantId };
+      };
+      // Keep at least one active platform admin, and one active tenant admin per tenant (when a tenant admin is acting).
+      const lastAdmin = (target) => {
+        if (target.disabled) return null;
+        if (target.role === 'platform' && !q.countActive.get('platform', '', target.id).n) return 'This is the last active platform admin.';
+        if (target.role === 'tenant_admin' && !isPlatform(me) && !q.countActive.get('tenant_admin', target.tenant_id || '', target.id).n) return 'This is the last active tenant admin.';
+        return null;
+      };
+      if (p === '/api/users' && m === 'GET') {
+        const rows = isPlatform(me) ? q.listUsers.all() : q.listTenantUsers.all(me.tenantId);
+        return sendJson(res, 200, rows.map(publicUser));
+      }
       if (p === '/api/users' && m === 'POST') {
         const b = await readJson(req, 4096);
         const username = String(b.username || '').trim().toLowerCase();
-        if (!USERNAME_RE.test(username)) return fail(res, 400, 'Usernames are 2–32 characters: letters, numbers, dot, dash or underscore.');
+        if (!USERNAME_RE.test(username)) return fail(res, 400, 'Usernames are 2–64 characters: letters, numbers, @, dot, dash or underscore.');
         if (q.getUserByName.get(username)) return fail(res, 409, 'That username is already taken.');
         const bad = checkNewPassword(b.password); if (bad) return fail(res, 400, bad);
+        const r = pickRole(b, null); if (r.error) return fail(res, 400, r.error);
         const id = rid(12);
-        q.insertUser.run(id, username, String(b.name || '').trim().slice(0, 60), 'editor', await hashPassword(b.password), 1, now());
+        q.insertUser.run(id, username, String(b.name || '').trim().slice(0, 60), r.role, await hashPassword(b.password), 1, now(), r.tenantId);
         return sendJson(res, 201, publicUser(q.getUserById.get(id)));
       }
       const um = /^\/api\/users\/([a-z0-9]+)(\/password)?$/.exec(p);
       const target = um && q.getUserById.get(um[1]);
-      if (!target) return fail(res, 404, 'Account not found.');
+      if (!target || !canSeeUser(me, target)) return fail(res, 404, 'Account not found.');
       if (um[2] && m === 'POST') {
         const b = await readJson(req, 4096);
         const bad = checkNewPassword(b.password); if (bad) return fail(res, 400, bad);
@@ -724,22 +870,48 @@ async function route(req, res) {
       }
       if (!um[2] && m === 'PATCH') {
         const b = await readJson(req, 4096);
-        if (typeof b.name === 'string') q.setUserName.run(b.name.trim().slice(0, 60), target.id);
+        if (b.role !== undefined || b.tenantId !== undefined) {
+          if (target.id === me.id) return fail(res, 400, 'You can\'t change your own role.');
+          const r = pickRole(b, target); if (r.error) return fail(res, 400, r.error);
+          if (r.role !== target.role || r.tenantId !== target.tenant_id) {
+            const last = lastAdmin(target); if (last) return fail(res, 400, last);
+            q.setRole.run(r.role, r.tenantId, target.id);
+            q.deleteUserSessions.run(target.id);
+          }
+        }
         if (typeof b.disabled === 'boolean') {
           if (target.id === me.id) return fail(res, 400, 'You can\'t disable your own account.');
+          if (b.disabled) { const last = lastAdmin(target); if (last) return fail(res, 400, last); }
           q.setDisabled.run(b.disabled ? 1 : 0, target.id);
           if (b.disabled) q.deleteUserSessions.run(target.id);
         }
-        return sendJson(res, 200, publicUser(q.getUserById.get(target.id)));
+        if (typeof b.name === 'string') q.setUserName.run(b.name.trim().slice(0, 60), target.id);
+        const fresh = q.getUserById.get(target.id);
+        return sendJson(res, 200, publicUser({ ...fresh, tenant_name: fresh.tenant_id ? q.getTenant.get(fresh.tenant_id)?.name : null }));
       }
       if (!um[2] && m === 'DELETE') {
         if (target.id === me.id) return fail(res, 400, 'You can\'t delete your own account.');
+        const last = lastAdmin(target); if (last) return fail(res, 400, last);
         q.deleteUserSessions.run(target.id); q.deleteUser.run(target.id);
         return send(res, 204, '');
       }
       return fail(res, 404, 'Not found.');
     }
-    if (p === '/api/media' && m === 'POST') return handleUpload(req, res);
+    // Uploads and generated audio belong to the tenant of the lesson being edited (?course=<id>).
+    const uploadTenant = (courseId) => {
+      if (!canEditLessons(me)) return { error: [403, 'You can’t edit lessons.'] };
+      if (courseId) {
+        const row = ID_RE.test(courseId) && q.getCourse.get(courseId);
+        if (!row || !canEditCourse(me, row)) return { error: [404, 'Lesson not found.'] };
+        return { tenantId: row.tenant_id };
+      }
+      return { tenantId: me.tenantId };
+    };
+    if (p === '/api/media' && m === 'POST') {
+      const ut = uploadTenant(url.searchParams.get('course'));
+      if (ut.error) return fail(res, ...ut.error);
+      return handleUpload(req, res, ut.tenantId);
+    }
     if (p === '/api/tts/voices' && m === 'GET') {
       if (url.searchParams.has('refresh')) voiceCache = { at: 0, list: null };
       return sendJson(res, 200, await ttsVoices());
@@ -748,62 +920,91 @@ async function route(req, res) {
       if (limited('tts:' + me.id, 60, 10 * 60e3)) return fail(res, 429, 'Too many requests. Wait a few minutes.');
       const b = await readJson(req, 64 * 1024);
       const sample = p.endsWith('sample');
+      const ut = uploadTenant(b.course ? String(b.course) : null);
+      if (ut.error) return fail(res, ...ut.error);
       const text = sample ? (String(b.text || '').trim().slice(0, 200) || 'Hello! This is how I sound.') : b.text;
       const audio = await ttsSpeech(text, b.voice, b.speed);
       if (sample) return send(res, 200, audio, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
       const id = rid(16);
       await fsp.writeFile(path.join(UPLOADS, id), audio);
-      q.insertMedia.run(id, 'audio/mpeg', audio.length, now());
+      q.insertMedia.run(id, 'audio/mpeg', audio.length, now(), ut.tenantId || null);
       return sendJson(res, 201, { id, url: `/media/${id}`, size: audio.length });
     }
 
     if (p === '/api/courses' && m === 'GET') {
-      const names = nameMap();
+      const names = nameMap(me);
+      const tenants = isPlatform(me) ? Object.fromEntries(q.listTenants.all().map((t) => [t.id, t])) : {};
       const sums = Object.fromEntries(q.summary.all().map((r) => [r.course_id, r]));
-      return sendJson(res, 200, q.listCourses.all().map((r) => {
+      const rows = isPlatform(me) ? q.listCourses.all() : q.listTenantCourses.all(me.tenantId || '');
+      return sendJson(res, 200, rows.map((r) => {
         const c = rowToCourse(r);
         const s = sums[c.id] || { viewers: 0, completed: 0 };
-        return { id: c.id, title: c.title, accent: c.accent, published: c.published, updatedAt: c.updatedAt, cardCount: (c.cards || []).length, firstCard: (c.cards || [])[0] || null, variables: c.variables || [], viewers: s.viewers, completed: s.completed || 0, createdBy: names[c.createdBy] || null, updatedBy: names[c.updatedBy] || null };
+        const t = tenants[r.tenant_id];
+        return { id: c.id, title: c.title, accent: c.accent, published: c.published, updatedAt: c.updatedAt, cardCount: (c.cards || []).length, firstCard: (c.cards || [])[0] || null, variables: c.variables || [], viewers: s.viewers, completed: s.completed || 0, createdBy: names[c.createdBy] || null, updatedBy: names[c.updatedBy] || null,
+          ...(isPlatform(me) ? { tenantId: r.tenant_id, tenantName: t ? t.name : null, tenantDisabled: !!(t && t.disabled) } : {}) };
       }));
     }
     if (p === '/api/courses' && m === 'POST') {
+      if (!canEditLessons(me)) return fail(res, 403, 'You can’t create lessons.');
+      const b = await readJson(req, 4096);
+      const tenantId = isPlatform(me) ? String(b.tenantId || '') : me.tenantId;
+      if (!tenantId || !q.getTenant.get(tenantId)) return fail(res, 400, 'Choose a tenant for the new lesson.');
       const id = rid(); const t = now();
-      q.insertCourse.run(id, JSON.stringify(templateCourse()), 0, t, t, me.id, me.id);
+      q.insertCourse.run(id, JSON.stringify(templateCourse()), 0, t, t, me.id, me.id, tenantId);
       return sendJson(res, 201, { id });
     }
-    if ((mm = /^\/api\/courses\/([a-z0-9]+)(?:\/(publish|duplicate|stats|stats\/reset))?$/.exec(p))) {
+    if ((mm = /^\/api\/courses\/([a-z0-9]+)(?:\/(publish|duplicate|move|stats|stats\/reset))?$/.exec(p))) {
       const id = mm[1], sub = mm[2];
       const row = q.getCourse.get(id);
-      if (!row) return fail(res, 404, 'Lesson not found.');
+      if (!row || !canSeeCourse(me, row)) return fail(res, 404, 'Lesson not found.');
+      const viewOnly = () => (canEditCourse(me, row) ? false : (fail(res, 403, 'You can view this lesson but not change it.'), true));
       if (!sub && m === 'GET') {
-        const c = rowToCourse(row); const names = nameMap();
-        return sendJson(res, 200, { ...c, createdByName: names[c.createdBy] || null, updatedByName: names[c.updatedBy] || null });
+        const c = rowToCourse(row); const names = nameMap(me);
+        const extra = isPlatform(me) ? { tenantId: row.tenant_id, tenantName: row.tenant_id ? q.getTenant.get(row.tenant_id)?.name || null : null } : {};
+        return sendJson(res, 200, { ...c, ...extra, canEdit: canEditCourse(me, row), createdByName: names[c.createdBy] || null, updatedByName: names[c.updatedBy] || null });
       }
       if (!sub && m === 'PUT') {
+        if (viewOnly()) return;
         const clean = sanitizeCourse(await readJson(req));
+        if (foreignMedia(clean, JSON.parse(row.data), row.tenant_id)) return fail(res, 400, 'This lesson uses a file from another workspace. Upload it again.');
         const t = now();
         q.updateCourse.run(JSON.stringify(clean), t, me.id, id);
         return sendJson(res, 200, { updatedAt: t });
       }
       if (!sub && m === 'DELETE') {
+        if (viewOnly()) return;
         q.deleteCourse.run(id); q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); q.deleteSeen.run(id);
         collectGarbageMedia().catch((e) => console.error(e));
         return send(res, 204, '');
       }
-      if (sub === 'publish' && m === 'POST') {
+      if (sub === 'publish' && m === 'POST') { // tenant admins may publish/unpublish without editing
         const b = await readJson(req, 1024);
         q.publishCourse.run(b.published ? 1 : 0, now(), id);
         return sendJson(res, 200, { published: !!b.published });
       }
       if (sub === 'duplicate' && m === 'POST') {
+        if (viewOnly()) return;
         const data = JSON.parse(row.data);
         data.title = `${data.title || 'Untitled'} (copy)`;
         const nid = rid(); const t = now();
-        q.insertCourse.run(nid, JSON.stringify(data), 0, t, t, me.id, me.id);
+        q.insertCourse.run(nid, JSON.stringify(data), 0, t, t, me.id, me.id, row.tenant_id);
         return sendJson(res, 201, { id: nid });
       }
+      if (sub === 'move' && m === 'POST') {
+        if (!isPlatform(me)) return fail(res, 404, 'Not found.');
+        const b = await readJson(req, 1024);
+        const tenant = q.getTenant.get(String(b.tenantId || ''));
+        if (!tenant) return fail(res, 400, 'Choose a tenant.');
+        q.moveCourse.run(tenant.id, now(), id);
+        for (const mid of mediaIdsIn(JSON.parse(row.data))) if (ID_RE.test(mid)) q.setMediaTenant.run(tenant.id, mid);
+        return sendJson(res, 200, { tenantId: tenant.id, tenantName: tenant.name });
+      }
       if (sub === 'stats' && m === 'GET') return sendJson(res, 200, courseStats(id, JSON.parse(row.data)));
-      if (sub === 'stats/reset' && m === 'POST') { q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); q.deleteSeen.run(id); return send(res, 204, ''); }
+      if (sub === 'stats/reset' && m === 'POST') {
+        if (viewOnly()) return;
+        q.deleteViews.run(id); q.deleteAnswers.run(id); q.deleteListens.run(id); q.deleteSeen.run(id);
+        return send(res, 204, '');
+      }
     }
     return fail(res, 404, 'Not found.');
   }
